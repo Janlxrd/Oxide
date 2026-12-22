@@ -1,0 +1,68 @@
+use nuvio::engine::Engine;
+use nuvio::player::{Command, Media, Mpv, Snapshot};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+fn runtime(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime").join(name)
+}
+
+fn until(rx: &Receiver<Snapshot>, what: &str, test: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut last = Snapshot::default();
+    while Instant::now() < end {
+        if let Ok(s) = rx.recv_timeout(Duration::from_millis(500)) {
+            if test(&s) {
+                return s;
+            }
+            last = s;
+        }
+    }
+    panic!("{what}: {last:?}");
+}
+
+#[test]
+fn plays_seeks_switches_tracks_and_reports_errors() {
+    let dir = std::env::temp_dir().join(format!("nuvio-native-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (srt, video) = (dir.join("s.srt"), dir.join("v.mkv"));
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:20,000\nhello\n").unwrap();
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=d=20:s=320x180:r=24", "-f", "lavfi", "-i", "sine=440:d=20", "-f", "lavfi", "-i", "sine=880:d=20"])
+        .args(["-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-metadata:s:a:0", "language=ger", "-metadata:s:a:1", "language=eng"])
+        .arg(&video)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let mpv = Mpv::open_with(&runtime("libmpv-2.dll"), &[("vo", "null"), ("ao", "null")]).unwrap();
+    let (tx, rx) = channel();
+    let remote = mpv.spawn(move |s| drop(tx.send(s)));
+    remote.send(Command::Load(Media { url: video.to_string_lossy().into(), start_ms: 5000, audio_lang: "en,eng".into(), ..Default::default() }));
+    let s = until(&rx, "resume", |s| s.loaded && s.position >= 5.0 && s.tracks.len() == 3);
+    assert!(s.position < 9.0 && (s.duration - 20.0).abs() < 0.5, "{s:?}");
+    assert!(s.tracks.iter().any(|t| t.kind == "audio" && t.id == 2 && t.selected), "{s:?}");
+    remote.send(Command::Audio(1));
+    until(&rx, "audio switch", |s| s.tracks.iter().any(|t| t.kind == "audio" && t.id == 1 && t.selected));
+    remote.send(Command::AddSubtitle(srt.to_string_lossy().into(), "en".into()));
+    until(&rx, "subtitle", |s| s.tracks.iter().any(|t| t.kind == "sub" && t.selected));
+    remote.send(Command::Pause(true));
+    until(&rx, "pause", |s| s.paused);
+    remote.send(Command::Seek(19.5));
+    remote.send(Command::Pause(false));
+    until(&rx, "end", |s| s.ended);
+    remote.send(Command::Load(Media { url: dir.join("missing.mkv").to_string_lossy().into(), ..Default::default() }));
+    until(&rx, "error", |s| s.error.is_some());
+    drop(remote);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn torrent_engine_loads_and_refuses_bad_ids() {
+    let dir = std::env::temp_dir().join(format!("nuvio-engine-{}", std::process::id()));
+    let engine = Engine::open(&runtime("nuvio_engine.dll"), &dir).unwrap();
+    assert!(engine.start("nope", None, None, &[], &|| false).unwrap_err().to_string().contains("invalid"));
+    engine.stop();
+    drop(engine);
+    std::fs::remove_dir_all(dir).unwrap();
+}

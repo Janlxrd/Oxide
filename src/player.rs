@@ -1,0 +1,444 @@
+use anyhow::{Result, anyhow, bail};
+use libloading::Library;
+use serde_json::Value;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+type Raw = *mut c_void;
+
+#[repr(C)]
+struct Param {
+    kind: c_int,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct GlInit {
+    get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    ctx: *mut c_void,
+}
+
+#[repr(C)]
+struct GlFbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
+}
+
+#[repr(C)]
+struct RawEvent {
+    id: c_int,
+    error: c_int,
+    userdata: u64,
+    data: *mut c_void,
+}
+
+#[repr(C)]
+struct EndFile {
+    reason: c_int,
+    error: c_int,
+}
+
+struct Api {
+    _lib: Library,
+    create: unsafe extern "C" fn() -> Raw,
+    initialize: unsafe extern "C" fn(Raw) -> c_int,
+    terminate: unsafe extern "C" fn(Raw),
+    set_option: unsafe extern "C" fn(Raw, *const c_char, *const c_char) -> c_int,
+    set_property: unsafe extern "C" fn(Raw, *const c_char, *const c_char) -> c_int,
+    get_property: unsafe extern "C" fn(Raw, *const c_char) -> *mut c_char,
+    free: unsafe extern "C" fn(*mut c_void),
+    command: unsafe extern "C" fn(Raw, *mut *const c_char) -> c_int,
+    command_async: unsafe extern "C" fn(Raw, u64, *mut *const c_char) -> c_int,
+    wait_event: unsafe extern "C" fn(Raw, f64) -> *mut RawEvent,
+    wakeup: unsafe extern "C" fn(Raw),
+    error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    render_create: unsafe extern "C" fn(*mut Raw, Raw, *mut Param) -> c_int,
+    render_callback: unsafe extern "C" fn(Raw, unsafe extern "C" fn(*mut c_void), *mut c_void),
+    render: unsafe extern "C" fn(Raw, *mut Param) -> c_int,
+    render_free: unsafe extern "C" fn(Raw),
+}
+
+pub struct Mpv {
+    api: Api,
+    raw: Raw,
+}
+
+unsafe impl Send for Mpv {}
+unsafe impl Sync for Mpv {}
+
+#[derive(Clone, Debug, Default)]
+pub struct Media {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub start_ms: i64,
+    pub audio_lang: String,
+    pub sub_lang: String,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Load(Media),
+    Stop,
+    Pause(bool),
+    Seek(f64),
+    Volume(f64),
+    Audio(i64),
+    Subtitle(Option<i64>),
+    AddSubtitle(String, String),
+    SubtitleSize(i64),
+    Quit,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+    pub id: i64,
+    pub kind: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub loaded: bool,
+    pub paused: bool,
+    pub buffering: bool,
+    pub ended: bool,
+    pub position: f64,
+    pub duration: f64,
+    pub cached_until: f64,
+    pub tracks: Vec<Track>,
+    pub error: Option<String>,
+}
+
+pub fn parse_tracks(json: &str) -> Vec<Track> {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let kind = crate::json::text(t, "type")?;
+            let id = crate::json::int(t, "id")?;
+            let mut parts: Vec<String> = ["lang", "title", "codec"].iter().filter_map(|k| crate::json::text(t, k)).collect();
+            if let Some(n) = crate::json::int(t, "demux-channel-count").filter(|_| kind == "audio") {
+                parts.push(format!("{n} ch"));
+            }
+            Some(Track { id, kind, label: if parts.is_empty() { format!("Track {id}") } else { parts.join(" · ") }, selected: crate::json::flag(t, "selected") })
+        })
+        .collect()
+}
+
+impl Mpv {
+    pub fn open(dll: &Path) -> Result<Arc<Self>> {
+        Self::open_with(dll, &[("vo", "libmpv")])
+    }
+
+    pub fn open_with(dll: &Path, options: &[(&str, &str)]) -> Result<Arc<Self>> {
+        unsafe {
+            let lib = Library::new(dll).map_err(|_| anyhow!("The video player library is missing"))?;
+            macro_rules! sym {
+                ($name:literal) => {
+                    *lib.get($name)?
+                };
+            }
+            let api = Api {
+                create: sym!(b"mpv_create"),
+                initialize: sym!(b"mpv_initialize"),
+                terminate: sym!(b"mpv_terminate_destroy"),
+                set_option: sym!(b"mpv_set_option_string"),
+                set_property: sym!(b"mpv_set_property_string"),
+                get_property: sym!(b"mpv_get_property_string"),
+                free: sym!(b"mpv_free"),
+                command: sym!(b"mpv_command"),
+                command_async: sym!(b"mpv_command_async"),
+                wait_event: sym!(b"mpv_wait_event"),
+                wakeup: sym!(b"mpv_wakeup"),
+                error_string: sym!(b"mpv_error_string"),
+                render_create: sym!(b"mpv_render_context_create"),
+                render_callback: sym!(b"mpv_render_context_set_update_callback"),
+                render: sym!(b"mpv_render_context_render"),
+                render_free: sym!(b"mpv_render_context_free"),
+                _lib: lib,
+            };
+            let raw = (api.create)();
+            if raw.is_null() {
+                bail!("The video player didn't start");
+            }
+            let mpv = Self { api, raw };
+            let defaults = [
+                ("config", "no"),
+                ("idle", "yes"),
+                ("keep-open", "yes"),
+                ("osc", "no"),
+                ("osd-level", "0"),
+                ("input-default-bindings", "no"),
+                ("ytdl", "no"),
+                ("hwdec", "auto"),
+                ("hwdec-codecs", "all"),
+                ("volume-max", "200"),
+                ("demuxer-max-bytes", "150MiB"),
+                ("demuxer-max-back-bytes", "50MiB"),
+                ("demuxer-seekable-cache", "yes"),
+                ("sub-auto", "no"),
+            ];
+            for (k, v) in defaults.iter().chain(options) {
+                let (name, value) = (CString::new(*k)?, CString::new(*v)?);
+                (mpv.api.set_option)(raw, name.as_ptr(), value.as_ptr());
+            }
+            let status = (mpv.api.initialize)(raw);
+            if status < 0 {
+                bail!("The video player didn't start: {}", mpv.error(status));
+            }
+            Ok(Arc::new(mpv))
+        }
+    }
+
+    fn error(&self, code: c_int) -> String {
+        unsafe { CStr::from_ptr((self.api.error_string)(code)) }.to_string_lossy().into_owned()
+    }
+
+    fn set(&self, name: &str, value: &str) {
+        if let (Ok(n), Ok(v)) = (CString::new(name), CString::new(value)) {
+            unsafe { (self.api.set_property)(self.raw, n.as_ptr(), v.as_ptr()) };
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<String> {
+        let name = CString::new(name).ok()?;
+        unsafe {
+            let p = (self.api.get_property)(self.raw, name.as_ptr());
+            if p.is_null() {
+                return None;
+            }
+            let out = CStr::from_ptr(p).to_string_lossy().into_owned();
+            (self.api.free)(p.cast());
+            Some(out)
+        }
+    }
+
+    fn number(&self, name: &str) -> f64 {
+        self.get(name).and_then(|v| v.parse().ok()).unwrap_or(0.0)
+    }
+
+    fn run(&self, args: &[&str], wait: bool) -> Result<()> {
+        let owned: Vec<CString> = args.iter().map(|a| CString::new(*a)).collect::<Result<_, _>>()?;
+        let mut raw: Vec<*const c_char> = owned.iter().map(|a| a.as_ptr()).chain([std::ptr::null()]).collect();
+        let status = unsafe {
+            if wait { (self.api.command)(self.raw, raw.as_mut_ptr()) } else { (self.api.command_async)(self.raw, 0, raw.as_mut_ptr()) }
+        };
+        if status < 0 { bail!("{}", self.error(status)) } else { Ok(()) }
+    }
+
+    fn load(&self, m: &Media) -> Result<()> {
+        self.set("pause", "no");
+        self.set("start", &format!("{:.3}", m.start_ms.max(0) as f64 / 1000.0));
+        self.set("alang", &m.audio_lang);
+        self.set("slang", &m.sub_lang);
+        self.set("sid", "auto");
+        self.set("aid", "auto");
+        self.set("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36");
+        self.set("referrer", "");
+        self.run(&["change-list", "http-header-fields", "clr", ""], true)?;
+        for (k, v) in &m.headers {
+            match k.to_lowercase().as_str() {
+                "user-agent" => self.set("user-agent", v),
+                "referer" => self.set("referrer", v),
+                _ if v.contains(['\r', '\n']) => {}
+                _ => self.run(&["change-list", "http-header-fields", "append", &format!("{k}: {v}")], true)?,
+            }
+        }
+        self.run(&["loadfile", &m.url, "replace"], true)
+    }
+
+    pub fn spawn(self: &Arc<Self>, report: impl Fn(Snapshot) + Send + 'static) -> Remote {
+        let (tx, rx) = channel();
+        let mpv = self.clone();
+        let thread = std::thread::spawn(move || mpv.work(rx, report));
+        Remote { tx, mpv: self.clone(), thread: Some(thread) }
+    }
+
+    fn work(&self, rx: Receiver<Command>, report: impl Fn(Snapshot)) {
+        let mut last = Snapshot::default();
+        let (mut loaded, mut error) = (false, None);
+        loop {
+            while let Ok(cmd) = rx.try_recv() {
+                let result = match cmd {
+                    Command::Load(m) => {
+                        loaded = false;
+                        error = None;
+                        self.load(&m)
+                    }
+                    Command::Stop => {
+                        loaded = false;
+                        self.run(&["stop"], true)
+                    }
+                    Command::Pause(p) => {
+                        self.set("pause", if p { "yes" } else { "no" });
+                        Ok(())
+                    }
+                    Command::Seek(to) => self.run(&["seek", &format!("{to:.3}"), "absolute"], false),
+                    Command::Volume(v) => {
+                        self.set("volume", &format!("{v:.0}"));
+                        Ok(())
+                    }
+                    Command::Audio(id) => {
+                        self.set("aid", &id.to_string());
+                        Ok(())
+                    }
+                    Command::Subtitle(id) => {
+                        self.set("sid", &id.map_or("no".into(), |i| i.to_string()));
+                        Ok(())
+                    }
+                    Command::AddSubtitle(url, lang) => self.run(&["sub-add", &url, "select", &lang, &lang], false),
+                    Command::SubtitleSize(size) => {
+                        self.set("sub-font-size", &size.to_string());
+                        Ok(())
+                    }
+                    Command::Quit => return,
+                };
+                if let Err(e) = result {
+                    error = Some(e.to_string());
+                }
+            }
+            unsafe {
+                let mut timeout = 0.2;
+                loop {
+                    let event = &*(self.api.wait_event)(self.raw, timeout);
+                    timeout = 0.0;
+                    match event.id {
+                        0 => break,
+                        1 => return,
+                        7 => {
+                            let end = &*(event.data as *const EndFile);
+                            loaded = false;
+                            if end.reason == 4 {
+                                error = Some(self.error(end.error));
+                            }
+                        }
+                        8 => loaded = true,
+                        _ => {}
+                    }
+                }
+            }
+            let yes = |name| self.get(name).as_deref() == Some("yes");
+            let now = Snapshot {
+                loaded,
+                paused: yes("pause"),
+                buffering: !loaded || yes("paused-for-cache") || yes("seeking"),
+                ended: loaded && yes("eof-reached"),
+                position: self.number("time-pos"),
+                duration: self.number("duration"),
+                cached_until: self.number("demuxer-cache-time"),
+                tracks: if loaded { parse_tracks(&self.get("track-list").unwrap_or_default()) } else { vec![] },
+                error: error.clone(),
+            };
+            if now != last {
+                last = now.clone();
+                report(now);
+            }
+        }
+    }
+}
+
+impl Drop for Mpv {
+    fn drop(&mut self) {
+        unsafe { (self.api.terminate)(self.raw) };
+    }
+}
+
+pub struct Remote {
+    tx: Sender<Command>,
+    mpv: Arc<Mpv>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Remote {
+    pub fn send(&self, cmd: Command) {
+        let _ = self.tx.send(cmd);
+        unsafe { (self.mpv.api.wakeup)(self.mpv.raw) };
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.send(Command::Quit);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+type Redraw = Box<dyn Fn() + Send + Sync>;
+
+pub struct Renderer {
+    mpv: Arc<Mpv>,
+    raw: Raw,
+    redraw: *mut Redraw,
+}
+
+unsafe extern "C" fn lookup(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    unsafe {
+        let f = &*(ctx as *const &dyn Fn(&CStr) -> *const c_void);
+        f(CStr::from_ptr(name)).cast_mut()
+    }
+}
+
+unsafe extern "C" fn wake(ctx: *mut c_void) {
+    unsafe { (*(ctx as *const Redraw))() }
+}
+
+impl Renderer {
+    pub fn new(mpv: Arc<Mpv>, get_proc_address: &dyn Fn(&CStr) -> *const c_void, redraw: Redraw) -> Result<Self> {
+        let mut raw: Raw = std::ptr::null_mut();
+        let mut init = GlInit { get_proc_address: lookup, ctx: (&raw const get_proc_address).cast_mut().cast() };
+        let mut params = [
+            Param { kind: 1, data: c"opengl".as_ptr().cast_mut().cast() },
+            Param { kind: 2, data: (&raw mut init).cast() },
+            Param { kind: 0, data: std::ptr::null_mut() },
+        ];
+        let status = unsafe { (mpv.api.render_create)(&mut raw, mpv.raw, params.as_mut_ptr()) };
+        if status < 0 {
+            bail!("Can't draw video: {}", mpv.error(status));
+        }
+        let redraw = Box::into_raw(Box::new(redraw));
+        unsafe { (mpv.api.render_callback)(raw, wake, redraw.cast()) };
+        Ok(Self { mpv, raw, redraw })
+    }
+
+    pub fn draw(&self, width: u32, height: u32) {
+        let mut fbo = GlFbo { fbo: 0, w: width as c_int, h: height as c_int, internal_format: 0 };
+        let (mut flip, mut block): (c_int, c_int) = (1, 0);
+        let mut params = [
+            Param { kind: 3, data: (&raw mut fbo).cast() },
+            Param { kind: 4, data: (&raw mut flip).cast() },
+            Param { kind: 12, data: (&raw mut block).cast() },
+            Param { kind: 0, data: std::ptr::null_mut() },
+        ];
+        unsafe { (self.mpv.api.render)(self.raw, params.as_mut_ptr()) };
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        unsafe {
+            (self.mpv.api.render_free)(self.raw);
+            drop(Box::from_raw(self.redraw));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_tracks() {
+        let t = parse_tracks(r#"[{"id":1,"type":"audio","lang":"en","codec":"aac","demux-channel-count":6,"selected":true},{"id":2,"type":"sub"},{"type":"x"}]"#);
+        assert_eq!((t[0].label.as_str(), t[0].selected), ("en · aac · 6 ch", true));
+        assert_eq!(t[1].label, "Track 2");
+        assert_eq!(t.len(), 2);
+    }
+}
