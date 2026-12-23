@@ -35,7 +35,11 @@ Oxide does not host or provide any content. What you see depends on the addons y
 
 ## Install
 
-Download the zip from [Releases](https://github.com/Janlxrd/Oxide/releases), extract it, and run `Oxide.exe`. Keep the DLL files next to it. The app is not signed, so Windows may show a warning the first time.
+Download `Oxide-Setup.exe` from [Releases](https://github.com/Janlxrd/Oxide/releases/latest) and run it. It installs for your Windows account only, so it doesn't need admin rights. To update, run the newer setup file.
+
+If you don't want to install anything, download the zip instead, extract it, and run `Oxide.exe`. Keep the DLL files next to it.
+
+The app is not signed, so Windows may show a warning the first time.
 
 Settings are stored in `%LOCALAPPDATA%\NuvioRs`. Your login is kept in Windows Credential Manager.
 
@@ -48,6 +52,8 @@ cargo build --release
 ```
 
 Then copy `libmpv-2.dll` and `nuvio_engine.dll` from a release next to `target/release/Oxide.exe`. For debug builds and `cargo test`, put them in a `runtime` folder in the project. The tests also need `ffmpeg` on your path.
+
+To build the installer, put the release files in `dist` and compile `installer.iss` with [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ## Credits
 
