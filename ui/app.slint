@@ -274,6 +274,15 @@ export component App inherits Window {
     callback sign-out;
     callback sync-now;
     callback pick-profile(int);
+    in property <bool> two-way;
+    in property <bool> ask-pin;
+    in-out property <bool> pin-cover;
+    in property <bool> pin-other;
+    in property <string> pin-name;
+    in property <string> pin-error;
+    callback set-two-way(bool);
+    callback enter-pin(string);
+    callback cancel-pin;
     callback add-addon(string);
     callback toggle-addon(int);
     callback remove-addon(int);
@@ -437,8 +446,12 @@ export component App inherits Window {
                                 Mid { Btn { text: "Sign out"; clicked => { root.sign-out(); } } }
                             }
                             Setting {
-                                icon: @image-url("img/home.svg"); title: "Profile"; last: true;
+                                icon: @image-url("img/home.svg"); title: "Profile";
                                 if profiles.length > 0 : Mid { Dropdown { options: profiles; current: profile; picked(i) => { root.pick-profile(i); } } }
+                            }
+                            Setting {
+                                icon: @image-url("img/refresh.svg"); title: "Send changes to Nuvio"; detail: "Your library, watched marks and progress on this profile. Saves a backup on this PC first."; last: true;
+                                Mid { Toggle { on: two-way; toggled(v) => { root.set-two-way(v); } } }
                             }
                         }
                         if !signed-in : Panel {
@@ -459,7 +472,7 @@ export component App inherits Window {
                                 Mid { Btn { text: "Import"; clicked => { root.import-nuvio(); } } }
                             }
                         }
-                        Note { text: "Syncing only reads from your account. Changes you make here stay on this PC."; }
+                        Note { text: two-way ? "Addon changes you make here stay on this PC." : "Changes you make here stay on this PC."; }
                     }
                     if category == 1 : Panel {
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Play the next episode automatically"; Mid { Toggle { on: autoplay; toggled(v) => { root.set-autoplay(v); } } } }
@@ -824,6 +837,33 @@ export component App inherits Window {
                     spacing: 10 * Theme.u;
                     Btn { text: "Cancel"; clicked => { root.answer-torrents(false); } }
                     Btn { text: "Allow torrents"; primary: true; clicked => { root.answer-torrents(true); } }
+                }
+            }
+        }
+    }
+
+    if ask-pin : TouchArea {
+        Rectangle { background: pin-cover ? Theme.bg : #000000b0; }
+        Rectangle {
+            width: 420 * Theme.u;
+            height: lock.preferred-height;
+            border-radius: 28 * Theme.u;
+            background: #1b1b1b;
+            lock := VerticalLayout {
+                padding: 26 * Theme.u;
+                spacing: 14 * Theme.u;
+                Text { text: "Enter the PIN for " + pin-name; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; wrap: word-wrap; }
+                pin := Field {
+                    placeholder: "4 digits";
+                    password: true;
+                    init => { self.grab(); }
+                    edited(t) => { if t.character-count >= 4 { root.enter-pin(t); self.text = ""; } }
+                    accepted(t) => { root.enter-pin(t); self.text = ""; }
+                }
+                if pin-error != "" : Note { text: pin-error; color: #ff7a9c; }
+                HorizontalLayout {
+                    alignment: end;
+                    if !pin-cover || pin-other : Btn { text: pin-cover ? "Use another profile" : "Cancel"; clicked => { root.cancel-pin(); } }
                 }
             }
         }

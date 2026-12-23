@@ -1,12 +1,16 @@
 use crate::json::{flag, int, list, text};
-use crate::store::{Entry, Progress, watched_key};
+use crate::store::{Change, Entry, Progress, watched_key};
 use crate::addon::Meta;
 use anyhow::{Result, anyhow, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-pub const OFFICIAL: &str = "https://api.nuvio.tv";
+const OFFICIAL: &str = "https://api.nuvio.tv";
+
+pub fn server() -> String {
+    std::env::var("NUVIO_RS_SERVER").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| OFFICIAL.into())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
@@ -131,7 +135,8 @@ impl Account {
             if !res.status().is_success() {
                 bail!("Nuvio sync failed (HTTP {})", res.status().as_u16());
             }
-            return Ok(res.json().await?);
+            let body = res.bytes().await?;
+            return Ok(if body.is_empty() { Value::Null } else { serde_json::from_slice(&body)? });
         }
         Err(SignInNeeded.into())
     }
@@ -203,6 +208,7 @@ impl Account {
                         content_id: text(p, "content_id")?,
                         kind: text(p, "content_type")?,
                         video_id: text(p, "video_id")?,
+                        key: text(p, "progress_key").unwrap_or_default(),
                         season: int(p, "season"),
                         episode: int(p, "episode"),
                         position_ms: int(p, "position").unwrap_or(0),
@@ -228,5 +234,64 @@ impl Account {
             }
         }
         Ok(out)
+    }
+
+    pub async fn backup(&self, profile: i64) -> Result<Value> {
+        let (library, progress, watched) = tokio::try_join!(
+            self.pages(|page| ("library", json!({"p_profile_id": profile, "p_limit": 500, "p_offset": page * 500})), 500),
+            self.pull_rpc("watch_progress", json!({"p_profile_id": profile})),
+            self.pages(|page| ("watched_items", json!({"p_profile_id": profile, "p_page": page + 1, "p_page_size": 1000})), 1000),
+        )?;
+        Ok(json!({"profile": profile, "library": library, "progress": progress, "watched": watched}))
+    }
+
+    pub async fn push(&self, profile: i64, client: &str, changes: &[Change]) -> Result<()> {
+        let mut groups: [(&str, &str, Vec<Value>); 6] = [
+            ("sync_push_library_items", "p_items", vec![]),
+            ("sync_delete_library_items", "p_keys", vec![]),
+            ("sync_push_watch_progress", "p_entries", vec![]),
+            ("sync_delete_watch_progress", "p_keys", vec![]),
+            ("sync_push_watched_items", "p_items", vec![]),
+            ("sync_delete_watched_items", "p_keys", vec![]),
+        ];
+        for change in changes {
+            let (group, row) = match change {
+                Change::Save { meta: m, at } => (0, json!({
+                    "content_id": m.id, "content_type": m.kind, "name": m.name, "poster": m.poster, "poster_shape": "POSTER",
+                    "background": m.background, "logo": m.logo, "description": m.description, "release_info": m.release_info,
+                    "imdb_rating": m.rating.as_ref().and_then(|r| r.parse::<f32>().ok()), "genres": m.genres,
+                    "addon_base_url": null, "added_at": at, "status": null, "status_updated_at": null,
+                })),
+                Change::Unsave { id, kind } => (1, json!({"content_id": id, "content_type": kind})),
+                Change::Progress(p) => (2, json!({
+                    "content_id": p.content_id, "content_type": p.kind, "video_id": p.video_id, "season": p.season, "episode": p.episode,
+                    "position": p.position_ms, "duration": p.duration_ms, "last_watched": p.updated_ms, "progress_key": p.server_key(),
+                })),
+                Change::DropProgress { key, .. } => (3, json!(key)),
+                Change::Watched { id, kind, title, season, episode, at } => (4, json!({
+                    "content_id": id, "content_type": kind, "title": title, "season": season, "episode": episode, "watched_at": at,
+                })),
+                Change::Unwatched { id, season, episode } => (5, json!({"content_id": id, "season": season, "episode": episode})),
+            };
+            groups[group].2.push(row);
+        }
+        for (name, field, rows) in &groups {
+            for batch in rows.chunks(500) {
+                let mut body = json!({"p_profile_id": profile, "p_origin_client_id": client});
+                body[*field] = json!(batch);
+                self.call(Method::POST, &format!("rpc/{name}"), Some(&body)).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn verify_pin(&self, profile: i64, pin: &str) -> Result<std::result::Result<(), String>> {
+        let answer = self.call(Method::POST, "rpc/verify_profile_pin", Some(&json!({"p_profile_id": profile, "p_pin": pin}))).await?;
+        let row = answer.get(0).unwrap_or(&answer);
+        Ok(match int(row, "retry_after_seconds") {
+            _ if flag(row, "unlocked") => Ok(()),
+            Some(wait) if wait > 0 => Err(format!("Too many tries. Wait {wait} seconds.")),
+            _ => Err("Wrong PIN.".into()),
+        })
     }
 }

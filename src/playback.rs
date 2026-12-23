@@ -3,7 +3,7 @@ use crate::{App, Page, TrackRow};
 use anyhow::{Result, anyhow};
 use nuvio::engine::Engine;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
-use nuvio::store::Progress;
+use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle, next_match};
 use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
@@ -279,6 +279,7 @@ impl Core {
             keep_awake(!now.paused);
             if now.paused {
                 self.record_progress();
+                self.flush();
             }
         }
         let due = self.player.as_ref().is_some_and(|s| now_ms() - s.saved_at > 10_000);
@@ -304,6 +305,7 @@ impl Core {
             content_id: t.meta.id.clone(),
             kind: t.meta.kind.clone(),
             video_id: t.id().to_string(),
+            key: self.state.progress.get(t.id()).map(|p| p.key.clone()).unwrap_or_default(),
             name: t.meta.name.clone(),
             poster: t.meta.poster.clone(),
             background: t.meta.background.clone(),
@@ -318,8 +320,12 @@ impl Core {
         if p.finished() {
             self.mark_watched(&t);
         }
+        self.state.queue(Change::Progress(p.clone()));
         self.state.progress.insert(p.video_id.clone(), p);
         self.save();
+        if now_ms() - self.flushed_at > 60_000 {
+            self.flush();
+        }
     }
 
     pub fn stop_playback(&mut self) {
@@ -327,6 +333,7 @@ impl Core {
             return;
         }
         self.record_progress();
+        self.flush();
         self.start_id.fetch_add(1, Ordering::SeqCst);
         ACTIVE.set(false);
         keep_awake(false);

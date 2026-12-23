@@ -205,7 +205,7 @@ impl Engine {
                 let add = self.lib.get::<unsafe extern "C" fn(Raw, *const TorrentRequest, *mut u64) -> u32>(b"nuvio_engine_add_torrent")?;
                 self.check(add(raw, &req, &mut id))?;
             }
-            let added = self.wait(raw, id, 1, cancelled)?;
+            let added = self.wait(raw, id, 2, cancelled)?;
             inner.torrents.push(chars(&added.torrent_id));
         }
         let torrent = CString::new(hash)?;

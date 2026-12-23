@@ -1,4 +1,5 @@
-use nuvio::addon::{Client, Manifest};
+use nuvio::addon::{Client, Manifest, Meta};
+use nuvio::store::{Change, Progress};
 use nuvio::sync::{Account, Profile, SignInNeeded};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -114,4 +115,50 @@ async fn html_and_errors_do_not_leak_the_addon_url() {
     let m = Manifest { url: "http://127.0.0.1:1/SECRET/manifest.json".into(), ..Default::default() };
     let e = c.streams(&m, "movie", "tt1").await.unwrap_err();
     assert!(!format!("{e:?}").contains("SECRET"), "{e:?}");
+}
+
+#[tokio::test]
+async fn sends_only_the_given_changes_in_nuvio_format() {
+    let (base, log) = serve(|line, auth, body| if line.contains("/rest/v1/") && auth == "Bearer new" { (200, String::new()) } else { nuvio_server(true)(line, auth, body) }).await;
+    let acc = Account::connect(reqwest::Client::new(), &base, |_| {}).await.unwrap();
+    acc.sign_in("a@b.c", "good").await.unwrap();
+    let meta = Meta { id: "tt1".into(), kind: "movie".into(), name: "Film".into(), rating: Some("7.5".into()), ..Default::default() };
+    let progress = Progress { content_id: "tt2".into(), kind: "series".into(), video_id: "tt2:1:3".into(), season: Some(1), episode: Some(3), position_ms: 5, duration_ms: 10, updated_ms: 77, ..Default::default() };
+    let mut changes = vec![
+        Change::Save { meta, at: 9 },
+        Change::Unsave { id: "tt3".into(), kind: "series".into() },
+        Change::Progress(progress),
+        Change::DropProgress { key: "tt4_s1e1".into(), at: 1 },
+        Change::Watched { id: "tt5".into(), kind: "movie".into(), title: "W".into(), season: None, episode: None, at: 8 },
+    ];
+    changes.extend((0..501).map(|e| Change::Unwatched { id: "tt6".into(), season: Some(1), episode: Some(e) }));
+    acc.push(3, "oxide-test-client", &changes).await.unwrap();
+    let sent: Vec<(String, Value)> = log.lock().unwrap().iter().filter(|r| r.0.contains("/rpc/") && r.1 == "Bearer new").map(|r| (r.0.rsplit('/').next().unwrap().into(), serde_json::from_str(&r.2).unwrap())).collect();
+    let names: Vec<_> = sent.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(names, ["sync_push_library_items", "sync_delete_library_items", "sync_push_watch_progress", "sync_delete_watch_progress", "sync_push_watched_items", "sync_delete_watched_items", "sync_delete_watched_items"]);
+    assert!(sent.iter().all(|s| s.1["p_profile_id"] == 3 && s.1["p_origin_client_id"] == "oxide-test-client"));
+    let item = &sent[0].1["p_items"][0];
+    assert_eq!((&item["content_id"], &item["imdb_rating"], &item["added_at"], &item["poster_shape"]), (&json!("tt1"), &json!(7.5), &json!(9), &json!("POSTER")));
+    assert_eq!(sent[1].1["p_keys"], json!([{"content_id":"tt3","content_type":"series"}]));
+    assert_eq!(sent[2].1["p_entries"], json!([{"content_id":"tt2","content_type":"series","video_id":"tt2:1:3","season":1,"episode":3,"position":5,"duration":10,"last_watched":77,"progress_key":"tt2_s1e3"}]));
+    assert_eq!(sent[3].1["p_keys"], json!(["tt4_s1e1"]));
+    assert_eq!(sent[4].1["p_items"], json!([{"content_id":"tt5","content_type":"movie","title":"W","season":null,"episode":null,"watched_at":8}]));
+    assert_eq!((sent[5].1["p_keys"].as_array().unwrap().len(), sent[6].1["p_keys"].as_array().unwrap().len()), (500, 1));
+}
+
+#[tokio::test]
+async fn pin_answers_are_understood() {
+    let (base, _) = serve(|line, auth, body| {
+        if !line.ends_with("verify_profile_pin") || auth != "Bearer new" {
+            return nuvio_server(true)(line, auth, body);
+        }
+        let pin = serde_json::from_str::<Value>(body).unwrap()["p_pin"].clone();
+        (200, if pin == "1234" { json!([{"unlocked":true}]) } else if pin == "9999" { json!([{"unlocked":false,"retry_after_seconds":30}]) } else { json!([{"unlocked":false,"retry_after_seconds":0}]) }.to_string())
+    })
+    .await;
+    let acc = Account::connect(reqwest::Client::new(), &base, |_| {}).await.unwrap();
+    acc.sign_in("a@b.c", "good").await.unwrap();
+    assert_eq!(acc.verify_pin(2, "1234").await.unwrap(), Ok(()));
+    assert_eq!(acc.verify_pin(2, "0000").await.unwrap(), Err("Wrong PIN.".into()));
+    assert!(acc.verify_pin(2, "9999").await.unwrap().unwrap_err().contains("30 seconds"));
 }

@@ -66,3 +66,22 @@ fn torrent_engine_loads_and_refuses_bad_ids() {
     drop(engine);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+#[ignore = "needs the internet"]
+fn a_real_torrent_starts_and_serves_video() {
+    let dir = std::env::temp_dir().join(format!("nuvio-sintel-{}", std::process::id()));
+    let engine = Engine::open(&runtime("nuvio_engine.dll"), &dir).unwrap();
+    let sintel = "08ada5a7a6183aae1e09d831df6748d566095a10";
+    for _ in 0..2 {
+        let url = engine.start(sintel, None, None, &[], &|| false).unwrap();
+        let bytes = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let get = reqwest::Client::new().get(&url).header("Range", "bytes=0-99999").timeout(Duration::from_secs(60)).send();
+            get.await.unwrap().bytes().await.unwrap()
+        });
+        assert_eq!((bytes.len(), &bytes[4..8]), (100_000, &b"ftyp"[..]));
+        engine.stop();
+    }
+    drop(engine);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -26,10 +26,9 @@ Oxide has fewer features, which is part of the difference.
 
 ## What it doesn't do
 
-- Sync is one way. Oxide copies from your Nuvio account and never writes to it.
+- Sending changes to your Nuvio account is off until you turn it on for a profile in Settings. It covers your library, watched marks and progress. Addon changes stay on your PC. Oxide saves a backup of the profile first, but it can't restore that backup for you yet.
 - No Trakt, Simkl, Usenet, watch parties, downloads, or plugins.
-- Profiles with a PIN are not supported.
-- Direct torrent playback is off until you allow it, and it has not been tested much.
+- Direct torrent playback is off until you allow it.
 
 Oxide does not host or provide any content. What you see depends on the addons you add.
 

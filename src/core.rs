@@ -4,13 +4,14 @@ use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
 use nuvio::engine::Engine;
 use nuvio::images::{Images, Pixels, blurred, cache_name};
 use nuvio::import;
-use nuvio::store::{Entry, Progress, State, secret, set_secret, watched_key};
+use nuvio::store::{Change, Entry, Progress, State, secret, set_secret};
 use nuvio::stream::{Source, Stream, Subtitle};
-use nuvio::sync::{Account, OFFICIAL, Profile, Pulled, SignInNeeded};
+use nuvio::sync::{Account, Profile, Pulled, SignInNeeded, server};
 use serde::{Serialize, de::DeserializeOwned};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -115,6 +116,14 @@ pub struct Core {
     pub start_id: Arc<AtomicU64>,
     images: Images,
     account: Option<Arc<Account>>,
+    pub client_id: String,
+    pub unlocked: HashSet<i64>,
+    pub pin_for: Option<i64>,
+    pub synced: Option<i64>,
+    pub flushing: bool,
+    pub syncing: bool,
+    pub sync_after: bool,
+    pub flushed_at: i64,
     profiles: Vec<Profile>,
     home: Feed,
     results: Feed,
@@ -293,6 +302,14 @@ impl Core {
             engine: None,
             start_id: Arc::default(),
             account: None,
+            client_id: format!("oxide-{:016x}{:016x}", RandomState::new().hash_one(0), RandomState::new().hash_one(1)),
+            unlocked: HashSet::new(),
+            pin_for: None,
+            synced: None,
+            flushing: false,
+            syncing: false,
+            sync_after: false,
+            flushed_at: 0,
             profiles: vec![],
             home: feed(),
             results: feed(),
@@ -344,6 +361,12 @@ impl Core {
         self.refresh_manifests();
         let images = self.images.clone();
         self.rt.spawn_blocking(move || images.trim());
+        if self.state.locked {
+            self.pin_for = Some(self.state.profile);
+            self.ui.set_pin_name("this profile".into());
+            self.ui.set_pin_cover(true);
+            self.ui.set_ask_pin(true);
+        }
         if let Some(token) = secret("refresh_token") {
             self.connect(Some(token), None);
         }
@@ -1108,13 +1131,17 @@ impl Core {
         if self.state.library.iter().any(|m| m.id == meta.id) {
             self.state.library.retain(|m| m.id != meta.id);
             self.state.library_added.remove(&meta.id);
-            self.state.library_removed.insert(meta.id);
+            self.state.library_removed.insert(meta.id.clone());
+            self.state.queue(Change::Unsave { id: meta.id, kind: meta.kind });
         } else {
             self.state.library_removed.remove(&meta.id);
             self.state.library_added.insert(meta.id.clone());
-            self.state.library.insert(0, Meta { videos: vec![], ..meta });
+            let meta = Meta { videos: vec![], ..meta };
+            self.state.queue(Change::Save { meta: meta.clone(), at: now_ms() });
+            self.state.library.insert(0, meta);
         }
         self.save();
+        self.flush();
     }
 
     fn open_menu(&mut self, title: &str, subtitle: &str, picture: Vec<String>, wide: bool, choices: Vec<Choice>) {
@@ -1230,9 +1257,10 @@ impl Core {
                 }
                 self.save_title(m);
             }
-            Action::Dismiss(id) => self.change(|s| {
-                s.dismissed.insert(id, now_ms());
-            }),
+            Action::Dismiss(id) => {
+                self.change(|s| s.dismiss(id, now_ms()));
+                self.flush();
+            }
             Action::Mark(m, videos, on) => self.mark(&m, &videos, on),
             Action::MarkTitle(m, on) if m.kind == "movie" => self.mark(&m, &[], on),
             Action::MarkTitle(m, on) => match self.known_meta(&m.kind, &m.id) {
@@ -1259,14 +1287,15 @@ impl Core {
     fn mark(&mut self, meta: &Meta, videos: &[Video], on: bool) {
         let now = now_ms();
         for v in videos {
-            self.state.mark(watched_key(&meta.id, Some(v.season), Some(v.episode)), &v.id, on, now);
+            self.state.mark_video(meta, Some(v), on, now);
         }
         let main = main_episodes(meta);
         let all = if main.is_empty() { on } else { main.iter().all(|v| self.episode_state(&meta.id, v).0) };
         if all || videos.is_empty() || self.state.watched.contains(&meta.id) {
-            self.state.mark(meta.id.clone(), &meta.id, all, now);
+            self.state.mark_video(meta, None, all, now);
         }
         self.save();
+        self.flush();
     }
 
     fn refresh_marks(&mut self) {
@@ -1441,11 +1470,7 @@ impl Core {
     }
 
     pub fn mark_watched(&mut self, t: &Target) {
-        let key = match &t.video {
-            Some(v) => watched_key(&t.meta.id, Some(v.season), Some(v.episode)),
-            None => t.meta.id.clone(),
-        };
-        self.state.mark(key, t.id(), true, now_ms());
+        self.state.mark_video(&t.meta, t.video.as_ref(), true, now_ms());
     }
 
     pub fn show_settings(&mut self) {
@@ -1457,6 +1482,7 @@ impl Core {
         self.ui.set_sub_size(s.sub_size as i32);
         self.ui.set_volume(s.volume as f32);
         self.ui.set_signed_in(s.email.is_some());
+        self.ui.set_two_way(s.two_way);
         self.ui.set_account(s.email.clone().unwrap_or_default().into());
         let names: Vec<SharedString> = self.profiles.iter().map(|p| p.name.as_str().into()).collect();
         self.ui.set_profiles(ModelRc::new(VecModel::from(names)));
@@ -1553,20 +1579,24 @@ impl Core {
             Ok(got) => {
                 let counts = (got.data.addons.len(), got.data.library.len(), got.data.progress.len());
                 self.state.rows = got.rows;
-                self.apply(got.data);
+                self.apply(got.data, false);
                 self.toast(format!("Imported {} addons, {} library titles and {} watch positions", counts.0, counts.1, counts.2));
             }
             Err(e) => self.toast(format!("Import failed: {e}")),
         }
     }
 
-    fn apply(&mut self, data: Pulled) {
+    fn apply(&mut self, data: Pulled, from_server: bool) {
         if !data.addons.is_empty() {
             self.state.set_addons(data.addons);
         }
-        self.state.merge_library(data.library);
-        self.state.merge_progress(data.progress);
-        self.state.merge_watched(data.watched);
+        if from_server {
+            self.state.merge_server(data.library, data.progress, data.watched);
+        } else {
+            self.state.merge_library(data.library);
+            self.state.merge_progress(data.progress);
+            self.state.merge_watched(data.watched);
+        }
         self.save();
         self.show_settings();
         self.rebuild_home();
@@ -1579,11 +1609,11 @@ impl Core {
     fn connect(&mut self, token: Option<String>, login: Option<(String, String)>) {
         self.ui.set_busy(true);
         self.ui.set_account_error("".into());
-        let (http, profile) = (self.http.clone(), self.state.profile);
+        let http = self.http.clone();
         self.rt.spawn(async move {
             let email = login.as_ref().map(|l| l.0.trim().to_string());
             let got = async {
-                let account = Account::connect(http, OFFICIAL, |t| {
+                let account = Account::connect(http, &server(), |t| {
                     if let Err(e) = set_secret("refresh_token", Some(t)) {
                         eprintln!("saving the login failed: {e}");
                     }
@@ -1595,22 +1625,30 @@ impl Core {
                     _ => return Err(SignInNeeded.into()),
                 }
                 let profiles = account.profiles().await?;
-                let chosen = profiles.iter().find(|p| p.index == profile).or(profiles.first()).ok_or_else(|| anyhow!("Your account has no profiles"))?;
-                let data = account.pull(chosen).await?;
-                Ok::<_, anyhow::Error>((account, chosen.index, profiles, data))
+                if profiles.is_empty() {
+                    return Err(anyhow!("Your account has no profiles"));
+                }
+                Ok::<_, anyhow::Error>((account, profiles))
             }
             .await;
             post(move |c| {
                 c.ui.set_busy(false);
                 match got {
-                    Ok((account, index, profiles, data)) => {
+                    Ok((account, profiles)) => {
                         c.account = Some(Arc::new(account));
                         c.profiles = profiles;
-                        c.state.profile = index;
-                        if email.is_some() {
+                        let fresh = email.is_some();
+                        if fresh {
                             c.state.email = email;
                         }
-                        c.apply(data);
+                        let mine = c.profiles.iter().find(|p| p.index == c.state.profile && !(fresh && p.locked));
+                        let chosen = mine.or(c.profiles.iter().find(|p| !p.locked)).unwrap_or(&c.profiles[0]).clone();
+                        if chosen.index != c.state.profile {
+                            c.switch_profile(&chosen);
+                        } else {
+                            c.change(|s| s.locked = chosen.locked);
+                            c.sync();
+                        }
                     }
                     Err(e) => c.sync_failed(e),
                 }
@@ -1633,6 +1671,12 @@ impl Core {
         let _ = set_secret("refresh_token", None);
         self.account = None;
         self.profiles.clear();
+        self.unlocked.clear();
+        self.synced = None;
+        self.close_pin();
+        if self.state.locked {
+            self.load_profile(1);
+        }
         self.change(|s| s.email = None);
     }
 
@@ -1652,15 +1696,34 @@ impl Core {
         let (Some(account), Some(profile)) = (self.account.clone(), self.profiles.iter().find(|p| p.index == self.state.profile).cloned()) else {
             return self.connect(secret("refresh_token"), None);
         };
+        if profile.locked && !self.unlocked.contains(&profile.index) {
+            return self.ask_pin(&profile);
+        }
+        if self.flushing || self.syncing {
+            self.sync_after = true;
+            return;
+        }
+        self.syncing = true;
         self.ui.set_busy(true);
         self.rt.spawn(async move {
             let got = account.pull(&profile).await;
             post(move |c| {
+                c.syncing = false;
                 c.ui.set_busy(false);
                 match got {
-                    Ok(data) if c.state.profile == profile.index => c.apply(data),
+                    Ok(data) if c.state.profile == profile.index => {
+                        c.state.claim();
+                        c.state.outbox.retain(|change| !change.outdated(&data.progress));
+                        c.apply(data, true);
+                        c.synced = Some(profile.index);
+                        c.ui.set_account_error("".into());
+                        c.flush();
+                    }
                     Ok(_) => {}
                     Err(e) => c.sync_failed(e),
+                }
+                if std::mem::take(&mut c.sync_after) {
+                    c.sync();
                 }
             });
         });
@@ -1671,24 +1734,165 @@ impl Core {
         if p.index == self.state.profile {
             return;
         }
-        if p.locked {
-            self.toast("This profile has a PIN. PIN profiles aren't supported yet.");
-            return self.show_settings();
+        if p.locked && !self.unlocked.contains(&p.index) {
+            self.show_settings();
+            return self.ask_pin(&p);
         }
+        self.switch_profile(&p);
+    }
+
+    fn switch_profile(&mut self, p: &Profile) {
+        if self.load_profile(p.index) {
+            self.change(|s| s.locked = p.locked);
+            self.sync();
+        }
+    }
+
+    fn load_profile(&mut self, index: i64) -> bool {
         let from = self.dir.join(format!("profile-{}", self.state.profile));
-        let to = self.dir.join(format!("profile-{}", p.index));
+        let to = self.dir.join(format!("profile-{index}"));
         if let Err(e) = self.state.save(&from) {
-            return self.toast(format!("Couldn't switch profile: {e}"));
+            self.toast(format!("Couldn't switch profile: {e}"));
+            return false;
         }
         let email = self.state.email.clone();
-        self.state = State::load(&to);
-        self.state.profile = p.index;
+        self.state = if index == self.state.profile { State::fresh() } else { State::load(&to) };
+        self.state.profile = index;
         self.state.email = email;
         self.home.lines.clear();
         self.metas.clear();
         self.change(|_| {});
         self.rebuild_home();
-        self.sync();
+        true
+    }
+
+    pub fn flush(&mut self) {
+        let Some(account) = self.account.clone() else { return };
+        let profile = self.state.profile;
+        if !self.state.two_way || self.state.outbox.is_empty() || self.flushing || self.syncing || self.synced != Some(profile) {
+            return;
+        }
+        self.flushing = true;
+        self.flushed_at = now_ms();
+        let (changes, client) = (self.state.outbox.clone(), self.client_id.clone());
+        self.rt.spawn(async move {
+            let got = account.push(profile, &client, &changes).await;
+            post(move |c| {
+                c.flushing = false;
+                match got {
+                    Ok(()) if c.state.profile == profile => {
+                        c.state.settle(&changes);
+                        c.save();
+                    }
+                    Ok(()) => {}
+                    Err(e) => c.sync_failed(e.context("Couldn't send your changes. They're saved and will be sent on the next sync.")),
+                }
+                if std::mem::take(&mut c.sync_after) {
+                    c.sync();
+                }
+            });
+        });
+    }
+
+    pub fn set_two_way(&mut self, on: bool) {
+        if !on {
+            return self.change(|s| {
+                s.two_way = false;
+                s.outbox.clear();
+            });
+        }
+        let profile = self.state.profile;
+        let Some(account) = self.account.clone().filter(|_| self.synced == Some(profile)) else {
+            self.show_settings();
+            return self.toast("Sync first, then turn this on.");
+        };
+        let folder = self.dir.join("backups");
+        self.ui.set_busy(true);
+        self.rt.spawn(async move {
+            let got = async {
+                let data = account.backup(profile).await?;
+                std::fs::create_dir_all(&folder)?;
+                std::fs::write(folder.join(format!("profile-{profile}-{}.json", now_ms())), serde_json::to_vec_pretty(&data)?)?;
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            post(move |c| {
+                c.ui.set_busy(false);
+                match got {
+                    Ok(()) if c.state.profile == profile => {
+                        c.change(|s| s.two_way = true);
+                        c.toast("Backup saved. Changes on this profile now go to Nuvio.");
+                    }
+                    Ok(()) => {}
+                    Err(e) => {
+                        c.show_settings();
+                        c.toast(format!("Backup failed, so this stays off: {e}"));
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn ask_pin(&mut self, p: &Profile) {
+        self.pin_for = Some(p.index);
+        self.ui.set_pin_name(p.name.as_str().into());
+        self.ui.set_pin_error("".into());
+        self.ui.set_pin_cover(p.index == self.state.profile);
+        self.ui.set_pin_other(self.profiles.iter().any(|p| !p.locked));
+        self.ui.set_ask_pin(true);
+    }
+
+    fn close_pin(&mut self) {
+        self.pin_for = None;
+        self.ui.set_ask_pin(false);
+        self.ui.set_pin_cover(false);
+    }
+
+    pub fn cancel_pin(&mut self) {
+        let covered = self.ui.get_pin_cover();
+        let other = self.profiles.iter().find(|p| !p.locked).cloned();
+        if !covered {
+            self.close_pin();
+        } else if let Some(p) = other {
+            self.close_pin();
+            self.switch_profile(&p);
+        }
+    }
+
+    pub fn enter_pin(&mut self, pin: String) {
+        let Some(index) = self.pin_for else { return };
+        if pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()) {
+            return self.ui.set_pin_error("The PIN has 4 digits.".into());
+        }
+        let Some(account) = self.account.clone() else {
+            if !self.ui.get_busy() {
+                self.connect(secret("refresh_token"), None);
+            }
+            return self.ui.set_pin_error("Couldn't reach Nuvio to check the PIN. Try again in a moment.".into());
+        };
+        self.ui.set_busy(true);
+        self.rt.spawn(async move {
+            let got = account.verify_pin(index, &pin).await;
+            post(move |c| {
+                c.ui.set_busy(false);
+                if c.pin_for != Some(index) {
+                    return;
+                }
+                match got {
+                    Ok(Ok(())) => {
+                        c.unlocked.insert(index);
+                        c.close_pin();
+                        match c.profiles.iter().find(|p| p.index == index).cloned() {
+                            Some(p) if index != c.state.profile => c.switch_profile(&p),
+                            _ => c.sync(),
+                        }
+                    }
+                    Ok(Err(why)) => c.ui.set_pin_error(why.into()),
+                    Err(e) if e.is::<SignInNeeded>() => c.sync_failed(e),
+                    Err(_) => c.ui.set_pin_error("Couldn't reach Nuvio to check the PIN. Try again in a moment.".into()),
+                }
+            });
+        });
     }
 
     pub fn shut_down(&mut self) {

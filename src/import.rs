@@ -102,6 +102,7 @@ pub fn read(dir: &Path, profile: i64) -> Result<Imported> {
                 content_id: text(p, "parentMetaId")?,
                 kind: text(p, "contentType")?,
                 video_id: text(p, "videoId")?,
+                key: text(p, "progressKey").unwrap_or_default(),
                 name: text(p, "title").unwrap_or_default(),
                 poster: text(p, "poster"),
                 background: text(p, "background"),

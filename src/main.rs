@@ -56,6 +56,9 @@ fn wire(ui: &App) {
     ui.on_sign_out(|| with(Core::sign_out));
     ui.on_sync_now(|| with(Core::sync));
     ui.on_pick_profile(|i| with(|c| c.pick_profile(i as usize)));
+    ui.on_set_two_way(|v| with(|c| c.set_two_way(v)));
+    ui.on_enter_pin(|p| with(|c| c.enter_pin(p.to_string())));
+    ui.on_cancel_pin(|| with(Core::cancel_pin));
     ui.on_add_addon(|u| with(|c| c.add_addon(u.trim())));
     ui.on_toggle_addon(|i| with(|c| c.toggle_addon(i as usize)));
     ui.on_remove_addon(|i| with(|c| c.remove_addon(i as usize)));

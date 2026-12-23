@@ -19,6 +19,7 @@ pub struct Progress {
     pub content_id: String,
     pub kind: String,
     pub video_id: String,
+    pub key: String,
     pub name: String,
     pub poster: Option<String>,
     pub background: Option<String>,
@@ -37,6 +38,46 @@ impl Progress {
 
     pub fn finished(&self) -> bool {
         self.fraction() >= 0.9
+    }
+
+    pub fn server_key(&self) -> String {
+        match (self.season, self.episode) {
+            _ if !self.key.is_empty() => self.key.clone(),
+            (Some(s), Some(e)) => format!("{}_s{s}e{e}", self.content_id),
+            _ => self.content_id.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Change {
+    Save { meta: Meta, at: i64 },
+    Unsave { id: String, kind: String },
+    Progress(Progress),
+    DropProgress { key: String, at: i64 },
+    Watched { id: String, kind: String, title: String, season: Option<i64>, episode: Option<i64>, at: i64 },
+    Unwatched { id: String, season: Option<i64>, episode: Option<i64> },
+}
+
+impl Change {
+    fn slot(&self) -> (u8, String) {
+        match self {
+            Change::Save { meta, .. } => (0, meta.id.clone()),
+            Change::Unsave { id, .. } => (0, id.clone()),
+            Change::Progress(p) => (1, p.server_key()),
+            Change::DropProgress { key, .. } => (1, key.clone()),
+            Change::Watched { id, season, episode, .. } | Change::Unwatched { id, season, episode } => (2, watched_key(id, *season, *episode)),
+        }
+    }
+
+    pub fn outdated(&self, server: &[Progress]) -> bool {
+        let at = match self {
+            Change::Progress(p) => p.updated_ms,
+            Change::DropProgress { at, .. } => *at,
+            _ => return false,
+        };
+        let key = self.slot().1;
+        server.iter().any(|p| p.updated_ms > at && p.server_key() == key)
     }
 }
 
@@ -61,6 +102,12 @@ pub struct State {
     pub watched: HashSet<String>,
     pub unwatched: HashSet<String>,
     pub dismissed: HashMap<String, i64>,
+    pub locked: bool,
+    pub owner: Option<String>,
+    pub two_way: bool,
+    pub outbox: Vec<Change>,
+    pub server_progress: HashSet<String>,
+    pub server_watched: HashSet<String>,
 }
 
 pub fn watched_key(id: &str, season: Option<i64>, episode: Option<i64>) -> String {
@@ -69,6 +116,8 @@ pub fn watched_key(id: &str, season: Option<i64>, episode: Option<i64>) -> Strin
         _ => id.to_string(),
     }
 }
+
+const LOGIN: &str = if cfg!(debug_assertions) { "NuvioRs-dev" } else { "NuvioRs" };
 
 pub fn data_dir() -> PathBuf {
     std::env::var_os("NUVIO_RS_DATA").map(PathBuf::from).unwrap_or_else(|| {
@@ -100,8 +149,9 @@ impl State {
 
     pub fn merge_progress(&mut self, incoming: impl IntoIterator<Item = Progress>) {
         for mut p in incoming {
-            if let Some(old) = self.progress.get(&p.video_id) {
+            if let Some(old) = self.progress.get_mut(&p.video_id) {
                 if old.updated_ms > p.updated_ms {
+                    old.key = p.key;
                     continue;
                 }
                 if p.name.is_empty() {
@@ -185,6 +235,98 @@ impl State {
         self.watched.extend(incoming.into_iter().filter(|k| !self.unwatched.contains(k)));
     }
 
+    pub fn queue(&mut self, change: Change) {
+        if self.two_way {
+            self.outbox.retain(|c| c.slot() != change.slot());
+            self.outbox.push(change);
+        }
+    }
+
+    pub fn mark_video(&mut self, meta: &Meta, video: Option<&Video>, on: bool, now: i64) {
+        let (season, episode) = (video.map(|v| v.season), video.map(|v| v.episode));
+        let video_id = video.map_or(&meta.id, |v| &v.id);
+        self.mark(watched_key(&meta.id, season, episode), video_id, on, now);
+        if video.is_none() && meta.kind != "movie" {
+            return;
+        }
+        let progress = self.progress.get(video_id).cloned();
+        let id = meta.id.clone();
+        if on {
+            self.queue(Change::Watched { id, kind: meta.kind.clone(), title: meta.name.clone(), season, episode, at: now });
+            if let Some(p) = progress.filter(|p| p.updated_ms == now) {
+                self.queue(Change::Progress(p));
+            }
+        } else {
+            self.queue(Change::Unwatched { id, season, episode });
+            if let Some(p) = progress {
+                self.queue(Change::DropProgress { key: p.server_key(), at: now });
+            }
+        }
+    }
+
+    pub fn dismiss(&mut self, id: String, now: i64) {
+        let keys: Vec<_> = self.progress.values().filter(|p| p.content_id == id).map(Progress::server_key).collect();
+        for key in keys {
+            self.queue(Change::DropProgress { key, at: now });
+        }
+        self.dismissed.insert(id, now);
+    }
+
+    pub fn merge_server(&mut self, library: Vec<Meta>, progress: Vec<Progress>, watched: Vec<String>) {
+        let pending: HashSet<_> = self.outbox.iter().map(Change::slot).collect();
+        self.merge_library(library);
+
+        let keys: HashSet<_> = progress.iter().map(Progress::server_key).collect();
+        if progress.len() < 1000 {
+            let known = &self.server_progress;
+            self.progress.retain(|_, p| {
+                let key = p.server_key();
+                !known.contains(&key) || keys.contains(&key) || pending.contains(&(1, key))
+            });
+        }
+        let dropped: HashSet<_> = self.outbox.iter().filter_map(|c| if let Change::DropProgress { key, .. } = c { Some(key.clone()) } else { None }).collect();
+        self.merge_progress(progress.into_iter().filter(|p| !dropped.contains(&p.server_key())));
+        self.server_progress = keys;
+
+        let keys: HashSet<_> = watched.iter().cloned().collect();
+        let known = &self.server_watched;
+        self.watched.retain(|k| !known.contains(k) || keys.contains(k) || pending.contains(&(2, k.clone())));
+        self.merge_watched(watched);
+        self.server_watched = keys;
+    }
+
+    pub fn claim(&mut self) {
+        if self.owner != self.email {
+            self.owner = self.email.clone();
+            self.two_way = false;
+            self.outbox.clear();
+            self.server_progress.clear();
+            self.server_watched.clear();
+        }
+    }
+
+    pub fn settle(&mut self, sent: &[Change]) {
+        for change in sent {
+            let latest = self.outbox.contains(change);
+            self.outbox.retain(|c| c != change);
+            let (_, key) = change.slot();
+            match change {
+                Change::Save { .. } if latest => drop(self.library_added.remove(&key)),
+                Change::Unsave { .. } if latest => drop(self.library_removed.remove(&key)),
+                Change::Progress(_) => drop(self.server_progress.insert(key)),
+                Change::DropProgress { .. } => drop(self.server_progress.remove(&key)),
+                Change::Watched { .. } => drop(self.server_watched.insert(key)),
+                Change::Unwatched { .. } => {
+                    self.server_watched.remove(&key);
+                    if latest {
+                        self.unwatched.remove(&key);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn next_after<'a>(&self, meta: &'a Meta, video_id: &str) -> Option<&'a Video> {
         let mut next = meta.next_video(video_id)?;
         while self.is_watched(&meta.id, next.season, next.episode) {
@@ -199,11 +341,11 @@ impl State {
 }
 
 pub fn secret(name: &str) -> Option<String> {
-    keyring::Entry::new("NuvioRs", name).ok()?.get_password().ok()
+    keyring::Entry::new(LOGIN, name).ok()?.get_password().ok()
 }
 
 pub fn set_secret(name: &str, value: Option<&str>) -> Result<()> {
-    let entry = keyring::Entry::new("NuvioRs", name)?;
+    let entry = keyring::Entry::new(LOGIN, name)?;
     match value {
         Some(v) => entry.set_password(v)?,
         None => match entry.delete_credential() {
@@ -304,5 +446,103 @@ mod tests {
         State::fresh().save(&dir).unwrap();
         assert!(State::load(&dir).autoplay_next);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn title(id: &str, kind: &str) -> Meta {
+        Meta { id: id.into(), kind: kind.into(), name: "T".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn nothing_is_queued_until_two_way_is_on() {
+        let mut s = State::fresh();
+        s.merge_progress([p("a", "a", 1, 5)]);
+        s.mark_video(&title("a", "movie"), None, true, 2);
+        s.dismiss("a".into(), 3);
+        assert!(s.outbox.is_empty());
+    }
+
+    #[test]
+    fn only_the_last_change_to_an_item_is_sent() {
+        let mut s = State { two_way: true, ..State::fresh() };
+        let m = title("a", "movie");
+        s.mark_video(&m, None, true, 1);
+        s.mark_video(&m, None, false, 2);
+        assert_eq!(s.outbox, [Change::Unwatched { id: "a".into(), season: None, episode: None }]);
+        s.mark_video(&title("show", "series"), None, false, 3);
+        assert_eq!(s.outbox.len(), 1, "a whole show must never be sent as one delete");
+    }
+
+    #[test]
+    fn removals_on_another_device_arrive_but_local_only_items_stay() {
+        let mut s = State::fresh();
+        s.watched.insert("mine".into());
+        s.merge_progress([p("local", "local", 1, 5)]);
+        s.merge_server(vec![], vec![p("a", "a", 1, 5)], vec!["a".into(), "b".into()]);
+        s.merge_server(vec![], vec![], vec!["b".into()]);
+        assert!(s.watched.contains("mine") && s.watched.contains("b") && !s.watched.contains("a"));
+        assert_eq!(s.progress.keys().collect::<Vec<_>>(), ["local"]);
+    }
+
+    #[test]
+    fn unsent_changes_survive_a_sync_and_sent_ones_follow_the_server() {
+        let mut s = State { two_way: true, ..State::fresh() };
+        let m = title("a", "movie");
+        s.merge_server(vec![], vec![p("a", "a", 1, 50)], vec!["a".into()]);
+        s.mark_video(&m, None, false, 5);
+        s.merge_server(vec![], vec![p("a", "a", 1, 50)], vec!["a".into()]);
+        assert!(!s.watched.contains("a") && s.progress["a"].position_ms == 0);
+        let sent = s.outbox.clone();
+        s.settle(&sent);
+        assert!(s.outbox.is_empty() && s.unwatched.is_empty());
+        s.merge_server(vec![], vec![], vec!["a".into()]);
+        assert!(s.watched.contains("a"), "marked again on another device");
+    }
+
+    #[test]
+    fn a_change_made_while_sending_is_kept() {
+        let mut s = State { two_way: true, ..State::fresh() };
+        let m = title("a", "movie");
+        s.mark_video(&m, None, true, 1);
+        let sent = s.outbox.clone();
+        s.mark_video(&m, None, false, 2);
+        s.settle(&sent);
+        assert_eq!(s.outbox, [Change::Unwatched { id: "a".into(), season: None, episode: None }]);
+        assert!(s.unwatched.contains("a"));
+    }
+
+    #[test]
+    fn newer_progress_on_the_server_wins() {
+        let old = Change::Progress(p("a", "a", 5, 10));
+        assert!(old.outdated(&[p("a", "a", 6, 90)]) && !old.outdated(&[p("a", "a", 4, 90)]) && !old.outdated(&[p("b", "b", 9, 90)]));
+        let episode = Progress { season: Some(1), episode: Some(2), ..p("a", "x", 1, 1) };
+        assert_eq!(episode.server_key(), "a_s1e2");
+    }
+
+    #[test]
+    fn another_account_never_gets_the_first_ones_changes() {
+        let mut s = State { email: Some("a".into()), ..State::fresh() };
+        s.claim();
+        s.two_way = true;
+        s.mark_video(&title("x", "movie"), None, true, 1);
+        s.claim();
+        assert!(s.two_way && s.outbox.len() == 1);
+        s.email = Some("b".into());
+        s.claim();
+        assert!(!s.two_way && s.outbox.is_empty() && s.watched.contains("x"));
+    }
+
+    #[test]
+    fn newer_local_progress_keeps_the_servers_key() {
+        let mut s = State::fresh();
+        s.merge_progress([p("a", "a", 9, 5)]);
+        s.merge_progress([Progress { key: "theirs".into(), ..p("a", "a", 1, 1) }]);
+        assert!(s.progress["a"].position_ms == 5 && s.progress["a"].server_key() == "theirs");
+    }
+
+    #[test]
+    fn files_from_older_versions_still_load() {
+        let old = r#"{"profile":2,"progress":{"a":{"content_id":"a","kind":"movie","video_id":"a","position_ms":5}},"watched":["b"]}"#;
+        let s: State = serde_json::from_str(old).unwrap();
+        assert!(s.profile == 2 && s.progress["a"].position_ms == 5 && s.watched.contains("b") && !s.two_way);
     }
 }
