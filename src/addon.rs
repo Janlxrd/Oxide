@@ -60,6 +60,8 @@ pub struct Meta {
     pub logo: Option<String>,
     pub description: Option<String>,
     pub release_info: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<String>,
     pub rating: Option<String>,
     pub runtime: Option<String>,
     pub genres: Vec<String>,
@@ -214,6 +216,7 @@ impl Meta {
             logo: text(v, "logo"),
             description: text(v, "description"),
             release_info: text(v, "releaseInfo").or_else(|| text(v, "year")),
+            released: text(v, "released"),
             rating: text(v, "imdbRating"),
             runtime: text(v, "runtime"),
             genres,

@@ -14,6 +14,9 @@ export struct PickRow { title: string, picks: [Pick] }
 export struct DebridRow { name: string, detail: string, page: string, connected: bool, used: bool }
 export struct TuneRow { id: int, panel: int, title: string, options: [string], picked: int }
 export struct TrackRow { id: int, label: string, selected: bool }
+export struct HomeLine { title: string, detail: string, on: bool, banner: bool, list: bool, up: bool, down: bool }
+export struct DayCell { day: int, label: string, inside: bool, today: bool, picked: bool, first: string, second: string, more: string }
+export struct AirRow { id: string, kind: string, header: string, title: string, episode: string, note: string, watched: bool, image: image, ready: bool }
 export struct AddonRow { name: string, detail: string, enabled: bool }
 export struct ProviderForm { index: int, name: string, host: string, port: string, user: string, pass: string, connections: string, priority: string, tls: bool }
 export struct Details { id: string, kind: string, title: string, facts: string, rating: string, description: string, genres: string, saved: bool, action: string, loading: bool }
@@ -73,6 +76,8 @@ export global Theme {
     in-out property <length> w: 1280px;
     in-out property <length> h: 760px;
     out property <length> u: clamp(min(w / 1280px, h / 820px), 1, 1.18) * 1px;
+    in-out property <float> poster: 176;
+    in-out property <float> round: 12;
     out property <string> system: "Segoe UI";
     out property <color> bg: #0d0d0d;
     out property <color> raised: #1a1a1a;
@@ -359,7 +364,7 @@ export component PosterCard inherits Rectangle {
         height: art * grow;
         x: (root.width - self.width) / 2;
         y: (art - self.height) / 2;
-        border-radius: 12 * Theme.u;
+        border-radius: Theme.round * Theme.u;
         clip: true;
         background: Theme.raised;
         if !data.ready : Text { width: parent.width - 20 * Theme.u; text: data.title; color: #5d6165; font-size: 13 * Theme.u; wrap: word-wrap; horizontal-alignment: center; }
@@ -472,12 +477,13 @@ export component FeedLine inherits Rectangle {
     in property <int> title-weight: 600;
     in property <length> pad;
     callback open(Poster);
+    callback resume(Poster);
     callback more;
-    property <length> step: feed.wide ? 366 * Theme.u : 186 * Theme.u;
+    property <length> step: (feed.wide ? 366 : Theme.poster + 10) * Theme.u;
     property <length> top: feed.wide ? 52 * Theme.u : 48 * Theme.u;
-    property <length> art: (feed.wide ? 196 : feed.tall > 0 ? feed.tall : 260) * Theme.u;
+    property <length> art: (feed.wide ? 196 : feed.tall > 0 ? feed.tall : Theme.poster * 1.48) * Theme.u;
     property <length> least: min(0px, flick.width - flick.content-width);
-    height: (feed.wide ? 266 : feed.tall > 0 ? feed.tall + 100 : 374) * Theme.u;
+    height: (feed.wide ? 266 : feed.tall > 0 ? feed.tall + 100 : Theme.poster * 1.48 + 113.5) * Theme.u;
     HorizontalLayout {
         x: pad;
         y: 0;
@@ -510,8 +516,8 @@ export component FeedLine inherits Rectangle {
                 y: 8 * Theme.u;
                 width: step;
                 height: hover.height - 8 * Theme.u;
-                if feed.wide : WideCard { x: 0; y: 0; data: item; clicked => { root.open(item); } }
-                if !feed.wide : PosterCard { x: 0; y: 0; width: 176 * Theme.u; data: item; clicked => { root.open(item); } }
+                if feed.wide : WideCard { x: 0; y: 0; data: item; clicked => { root.resume(item); } }
+                if !feed.wide : PosterCard { x: 0; y: 0; width: Theme.poster * Theme.u; data: item; clicked => { root.open(item); } }
             }
             if feed.loading && feed.items.length == 0 : Rectangle {
                 property <float> pulse: 0.6 + 0.3 * sin(mod(animation-tick() / 1ms, 1400) / 1400 * 360deg);
@@ -588,6 +594,7 @@ export component Feed inherits Rectangle {
     in property <int> hero-count;
     in property <int> hero-index;
     callback open(Poster);
+    callback resume(Poster);
     callback more(int);
     callback scrolled(int, int);
     callback hero-open;
@@ -605,7 +612,7 @@ export component Feed inherits Rectangle {
                 open => { root.hero-open(); }
                 pick(n) => { root.hero-pick(n); }
             }
-            line := FeedLine { y: parent.height - self.height; width: 100%; pad: root.pad; feed: row; open(p) => { root.open(p); } more => { root.more(i); } }
+            line := FeedLine { y: parent.height - self.height; width: 100%; pad: root.pad; feed: row; open(p) => { root.open(p); } resume(p) => { root.resume(p); } more => { root.more(i); } }
         }
     }
     property <length> at: list.content-y;
@@ -625,7 +632,7 @@ export component Grid inherits ScrollView {
     callback load-more;
     property <length> gap: 12 * Theme.u;
     property <length> room: self.visible-width - 2 * pad;
-    property <int> columns: max(1, floor((room + gap) / (176 * Theme.u + gap)));
+    property <int> columns: max(1, floor((room + gap) / (Theme.poster * Theme.u + gap)));
     property <length> cell: (room - (columns - 1) * gap) / columns;
     property <length> step: cell * 1.48 + 84 * Theme.u;
     property <length> body: head + ceil(items.length / columns) * step;
@@ -656,7 +663,7 @@ component SideItem inherits Rectangle {
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-export enum Page { home, search, library, settings, grid, folder, downloads, details, person, streams, player }
+export enum Page { home, search, library, settings, grid, folder, downloads, calendar, details, person, streams, player }
 
 export component Sidebar inherits Rectangle {
     in property <Page> active;

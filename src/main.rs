@@ -6,8 +6,10 @@ mod core;
 mod details;
 mod editor;
 mod folder;
+mod home;
 mod offline;
 mod playback;
+mod schedule;
 mod sources;
 
 use crate::core::{Core, with};
@@ -40,6 +42,12 @@ fn wire(ui: &App) {
     ui.on_nav(|p| with(|c| c.nav(p)));
     ui.on_back(|| with(Core::back));
     ui.on_open(|p| with(|c| c.open(&p.kind, &p.id, &p.title)));
+    ui.on_resume(|p| with(|c| c.resume(p)));
+    ui.on_edit_row(|a, i, t| with(|c| c.edit_row(&a, i as usize, &t)));
+    ui.on_set_home(|w, v| with(|c| c.set_home(&w, v)));
+    ui.on_open_calendar(|| with(Core::open_calendar));
+    ui.on_turn_month(|by| with(|c| c.turn_month(by)));
+    ui.on_pick_day(|d| with(|c| c.pick_day(d)));
     ui.on_more(|i| with(|c| c.open_grid(i as usize)));
     ui.on_home_scrolled(|a, n| with(|c| c.home_visible(a, n)));
     ui.on_hero_open(|| with(Core::open_hero));

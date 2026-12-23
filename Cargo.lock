@@ -2893,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "nuvio-rs"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -2909,6 +2909,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+ "windows",
  "winresource",
 ]
 

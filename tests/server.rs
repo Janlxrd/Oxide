@@ -180,6 +180,7 @@ async fn addon_server(rows: Value) -> (Account, Log) {
             "sync_pull_watch_progress" => rows["progress"].clone(),
             "sync_pull_watched_items" if page == 1 => rows["watched"].clone(),
             "sync_pull_collections" => json!([{"collections_json": rows["collections"]}]),
+            "sync_pull_home_catalog_settings" => json!([{"settings_json": rows["home"]}]),
             _ => json!([]),
         };
         if out == json!("broken") { (500, "{}".into()) } else { (200, out.to_string()) }
@@ -233,6 +234,26 @@ async fn collection_edits_keep_the_rest_of_the_list() {
         assert!(acc.push(1, "me", &[Change::DropCollection { id: "b".into() }]).await.is_err());
         assert!(sent(&log).is_empty());
     }
+}
+
+#[tokio::test]
+async fn home_edits_keep_rows_and_settings_oxide_does_not_know() {
+    let row = |id: &str, order: i64| json!({"addon_id": "x", "type": "movie", "catalog_id": id, "enabled": true, "order": order, "custom_title": "", "future": 1});
+    let (acc, log) = addon_server(json!({"home": {"items": [row("top:a", 0), row("phone", 1)], "show_catalog_type": true, "other": "kept"}})).await;
+    let rows = vec![("collection_c1".into(), true, "Mine".into()), ("x:movie:top:a".into(), false, "".into()), ("y:series:new".into(), true, "".into())];
+    acc.push(1, "me", &[Change::Home { rows, show_type: false, hide_unreleased: true }]).await.unwrap();
+    let got = sent(&log);
+    assert_eq!(got.len(), 1);
+    assert_eq!((got[0].0.as_str(), &got[0].1["p_platform"], &got[0].1["p_profile_id"]), ("sync_push_home_catalog_settings", &json!("home_catalog_shared"), &json!(1)));
+    let new = &got[0].1["p_settings_json"];
+    assert_eq!((&new["show_catalog_type"], &new["hide_unreleased_content"], &new["other"]), (&json!(false), &json!(true), &json!("kept")));
+    assert_eq!(new["items"][0], json!({"addon_id": "", "type": "", "catalog_id": "", "is_collection": true, "collection_id": "c1", "key": "collection_c1", "enabled": true, "custom_title": "Mine", "order": 0}));
+    assert_eq!(new["items"][1], json!({"addon_id": "x", "type": "movie", "catalog_id": "top:a", "enabled": false, "order": 1, "custom_title": "", "future": 1}));
+    assert_eq!((&new["items"][2]["addon_id"], &new["items"][2]["catalog_id"], &new["items"][3]["catalog_id"]), (&json!("y"), &json!("new"), &json!("phone")));
+
+    let (acc, log) = addon_server(json!({"home": "broken"})).await;
+    assert!(acc.push(1, "me", &[Change::Home { rows: vec![], show_type: true, hide_unreleased: false }]).await.is_err());
+    assert!(sent(&log).is_empty());
 }
 
 #[tokio::test]

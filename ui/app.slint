@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, Hero, Page, Menu, MenuItem, Hover }
+export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, Hero, Page, Menu, MenuItem, Hover, Theme }
 
 component Big inherits Text {
     color: Theme.text;
@@ -245,6 +245,72 @@ component Panel inherits Rectangle {
     background: #1b1b1b;
     border-radius: 20 * Theme.u;
     VerticalLayout { @children }
+}
+
+component DayBox inherits Rectangle {
+    in property <DayCell> data;
+    callback clicked;
+    border-radius: 10 * Theme.u;
+    background: a.has-hover ? #ffffff1f : data.inside ? #ffffff0f : #ffffff06;
+    border-width: data.picked ? 2px : 0px;
+    border-color: Theme.bright;
+    clip: true;
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Rectangle {
+        x: 7 * Theme.u;
+        y: 6 * Theme.u;
+        width: 25 * Theme.u;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: data.today ? Theme.accent : transparent;
+        Text { text: data.label; color: data.inside ? Theme.text : #5d6165; font-size: 13 * Theme.u; font-weight: 700; }
+    }
+    VerticalLayout {
+        x: 9 * Theme.u;
+        y: 36 * Theme.u;
+        width: parent.width - 16 * Theme.u;
+        height: self.preferred-height;
+        spacing: 3 * Theme.u;
+        if data.first != "" : Text { text: data.first; color: data.inside ? Theme.text : Theme.dim; font-size: 12 * Theme.u; font-weight: 600; overflow: elide; }
+        if data.second != "" : Text { text: data.second; color: data.inside ? Theme.text : Theme.dim; font-size: 12 * Theme.u; font-weight: 600; overflow: elide; }
+        if data.more != "" : Text { text: data.more; color: Theme.dim; font-size: 12 * Theme.u; font-weight: 600; }
+    }
+}
+
+component AirItem inherits Rectangle {
+    in property <AirRow> data;
+    callback clicked;
+    property <length> head: data.header != "" ? 40 * Theme.u : 0px;
+    height: head + 88 * Theme.u;
+    if data.header != "" : Text { x: 0; y: 8 * Theme.u; text: data.header; color: Theme.text; font-size: 17 * Theme.u; font-weight: 700; }
+    Rectangle {
+        y: head;
+        width: parent.width - 14 * Theme.u;
+        x: 0;
+        height: 80 * Theme.u;
+        border-radius: 12 * Theme.u;
+        background: a.has-hover ? #ffffff1f : #ffffff0f;
+        a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+        art := Rectangle {
+            x: 9 * Theme.u;
+            width: 110 * Theme.u;
+            height: 62 * Theme.u;
+            border-radius: 8 * Theme.u;
+            background: Theme.card;
+            clip: true;
+            if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        }
+        VerticalLayout {
+            x: art.x + art.width + 12 * Theme.u;
+            width: parent.width - self.x - (data.watched ? 42 * Theme.u : 12 * Theme.u);
+            alignment: center;
+            spacing: 3 * Theme.u;
+            Text { text: data.title; color: Theme.text; font-size: 15 * Theme.u; font-weight: 600; overflow: elide; }
+            Text { text: data.episode; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; overflow: elide; }
+            if data.note != "" : Text { text: data.note; color: Theme.bright; font-size: 12 * Theme.u; font-weight: 600; overflow: elide; }
+        }
+        if data.watched : Icon { x: parent.width - 32 * Theme.u; source: @image-url("img/check-circle.svg"); size: 20 * Theme.u; colorize: Theme.bright; }
+    }
 }
 
 component DownloadItem inherits Rectangle {
@@ -525,6 +591,26 @@ export component App inherits Window {
     in property <int> editor-level;
     in property <CollectionForm> collection-form;
     in property <[CollectionRow]> collection-rows;
+    in property <[HomeLine]> home-lines;
+    property <int> open-line: -1;
+    in property <bool> show-banner;
+    in property <bool> hide-unreleased;
+    in property <bool> show-kind;
+    in property <bool> show-watching;
+    in property <bool> show-upcoming;
+    in property <bool> show-premieres;
+    in property <int> watching-order;
+    in property <bool> watching-details;
+    in property <bool> hide-spoilers;
+    in property <bool> notify;
+    in property <int> poster-size;
+    in property <int> poster-corners;
+    in property <[string]> week-days;
+    in property <[DayCell]> day-cells;
+    in property <[AirRow]> airing;
+    in property <string> month-title;
+    in property <string> calendar-note;
+    in property <bool> calendar-busy;
     in property <[string]> tmdb-kinds;
     property <int> tmdb-kind;
     property <int> tmdb-media;
@@ -612,6 +698,12 @@ export component App inherits Window {
     callback nav(Page);
     callback back;
     callback open(Poster);
+    callback resume(Poster);
+    callback edit-row(string, int, string);
+    callback set-home(string, int);
+    callback open-calendar();
+    callback turn-month(int);
+    callback pick-day(int);
     callback more(int);
     callback home-scrolled(int, int);
     callback hero-open;
@@ -696,7 +788,7 @@ export component App inherits Window {
     changed wh => { Theme.h = wh; }
     init => { Theme.w = self.width; Theme.h = self.height; }
 
-    property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid || page == Page.folder || page == Page.downloads;
+    property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid || page == Page.folder || page == Page.downloads || page == Page.calendar;
     property <length> side: 68 * Theme.u;
 
     Timer { interval: 10s; running: page == Page.home && hero-count > 1; triggered => { root.hero-pick(mod(hero-index + 1, hero-count)); } }
@@ -751,6 +843,7 @@ export component App inherits Window {
             hero-open => { root.hero-open(); }
             hero-pick(i) => { root.hero-pick(i); }
             open(p) => { root.open(p); }
+            resume(p) => { root.resume(p); }
             more(i) => { root.more(i); }
             scrolled(a, n) => { root.home-scrolled(a, n); }
         }
@@ -816,6 +909,7 @@ export component App inherits Window {
             Big { x: 32 * Theme.u; y: 34 * Theme.u; text: "Library"; }
             Dropdown { x: 32 * Theme.u; y: 90 * Theme.u; options: ["Recently Added", "Title A-Z", "Newest Release", "Top Rated"]; current: library-sort; picked(i) => { root.sort-library(i); } }
             if library.length == 0 : Note { x: 32 * Theme.u; y: 146 * Theme.u; font-size: 15 * Theme.u; text: "Nothing saved yet. Press + on a movie or show to add it here."; }
+            Round { x: parent.width - 134 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/calendar.svg"); clicked => { root.open-calendar(); } }
             Round { x: parent.width - 80 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/download.svg"); tint: downloads-lit ? Theme.bright : Theme.text; clicked => { root.open-downloads(); } }
             Feed { y: 136 * Theme.u; height: parent.height - self.y; rows: library; top: root.top; open(p) => { root.open(p); } more(i) => { root.library-more(i); } }
         }
@@ -848,6 +942,37 @@ export component App inherits Window {
             if !folder-rows && folder-note != "" : Note { x: 32 * Theme.u; y: top; width: parent.width - 64 * Theme.u; font-size: 15 * Theme.u; text: folder-note; }
             if !folder-rows : Grid { y: top; height: parent.height - self.y; items: grid; more: grid-more; open(p) => { root.open(p); } load-more => { root.grid-load(); } }
             if folder-rows : Feed { y: top; height: parent.height - self.y; rows: shelf; open(p) => { root.open(p); } more(i) => { root.open-shelf(i); } }
+        }
+
+        if page == Page.calendar : Rectangle {
+            property <length> list: min(420 * Theme.u, parent.width * 0.36);
+            property <length> gap: 6 * Theme.u;
+            property <length> box: (self.width - list - 92 * Theme.u - 6 * gap) / 7;
+            property <int> weeks: max(4, day-cells.length / 7);
+            property <length> tall: (self.height - 156 * Theme.u - (weeks - 1) * gap) / weeks;
+            Round { x: 28 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); clicked => { root.back(); } }
+            Big { x: 92 * Theme.u; y: 34 * Theme.u; text: month-title; }
+            HorizontalLayout {
+                x: 32 * Theme.u + 7 * box + 6 * gap - self.preferred-width;
+                y: 34 * Theme.u;
+                width: self.preferred-width;
+                height: 40 * Theme.u;
+                spacing: 8 * Theme.u;
+                if calendar-busy : Mid { Note { text: "Checking for new episodes"; wrap: no-wrap; } }
+                Mid { Btn { text: "Today"; height: 36 * Theme.u; clicked => { root.turn-month(0); } } }
+                Mid { Round { size: 36 * Theme.u; icon-size: 20 * Theme.u; icon: @image-url("img/left.svg"); clicked => { root.turn-month(-1); } } }
+                Mid { Round { size: 36 * Theme.u; icon-size: 20 * Theme.u; icon: @image-url("img/right.svg"); clicked => { root.turn-month(1); } } }
+            }
+            for name[i] in week-days : Text { x: 32 * Theme.u + i * (box + gap) + 9 * Theme.u; y: 98 * Theme.u; text: name; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; }
+            for d[i] in day-cells : DayBox { x: 32 * Theme.u + mod(i, 7) * (box + gap); y: 124 * Theme.u + floor(i / 7) * (tall + gap); width: box; height: tall; data: d; clicked => { root.pick-day(d.day); } }
+            if calendar-note != "" : Note { x: parent.width - list - 32 * Theme.u; y: 128 * Theme.u; width: list; font-size: 15 * Theme.u; text: calendar-note; }
+            ListView {
+                x: parent.width - list - 32 * Theme.u;
+                y: 88 * Theme.u;
+                width: list;
+                height: parent.height - self.y;
+                for r in airing : AirItem { width: list; data: r; clicked => { root.open({ id: r.id, kind: r.kind, title: r.title }); } }
+            }
         }
 
         if page == Page.downloads : Rectangle {
@@ -961,8 +1086,59 @@ export component App inherits Window {
                             Mid { Range { width: 200 * Theme.u; height: 24 * Theme.u; value: (sub-size - 24) / 56; picked(v) => { root.set-sub-size(round(24 + v * 56)); } } }
                         }
                     }
-                    if category == 3 : Panel {
-                        Setting { icon: @image-url("img/info.svg"); title: "Preview when you rest on a poster"; Mid { Toggle { on: Hover.enabled; toggled(v) => { root.set-hover(v); } } } }
+                    if category == 3 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        Panel {
+                            Setting { icon: @image-url("img/home.svg"); title: "Banner at the top"; Mid { Toggle { on: show-banner; toggled(v) => { root.set-home("banner", v ? 1 : 0); } } } }
+                            Setting { icon: @image-url("img/info.svg"); title: "Preview when you rest on a poster"; Mid { Toggle { on: Hover.enabled; toggled(v) => { root.set-hover(v); } } } }
+                            Setting { icon: @image-url("img/library.svg"); title: "Movies or Series after row names"; Mid { Toggle { on: show-kind; toggled(v) => { root.set-home("kind", v ? 1 : 0); } } } }
+                            Setting { icon: @image-url("img/calendar.svg"); title: "Hide titles that aren't out yet"; Mid { Toggle { on: hide-unreleased; toggled(v) => { root.set-home("unreleased", v ? 1 : 0); } } } }
+                            Setting { icon: @image-url("img/fullscreen.svg"); title: "Poster size"; Mid { Dropdown { options: ["Small", "Medium", "Large", "Extra large"]; current: poster-size; picked(i) => { root.set-home("poster", i); } } } }
+                            Setting { icon: @image-url("img/fullscreen-exit.svg"); title: "Poster corners"; last: true; Mid { Dropdown { options: ["Sharp", "Subtle", "Classic", "Rounded", "Pill"]; current: poster-corners; picked(i) => { root.set-home("corners", i); } } } }
+                        }
+                        Labeled { text: "Continue Watching"; }
+                        Panel {
+                            Setting { icon: @image-url("img/play.svg"); title: "Show Continue Watching"; last: !show-watching; Mid { Toggle { on: show-watching; toggled(v) => { root.set-home("watching", v ? 1 : 0); } } } }
+                            if show-watching : Setting { icon: @image-url("img/done-all.svg"); title: "Order"; Mid { Dropdown { options: ["Last watched first", "Upcoming episodes last", "Upcoming in its own row"]; current: watching-order; picked(i) => { root.set-home("order", i); } } } }
+                            if show-watching : Setting { icon: @image-url("img/source.svg"); title: "When you click a title"; Mid { Dropdown { options: ["Play it", "Open its details"]; current: watching-details ? 1 : 0; picked(i) => { root.set-home("details", i); } } } }
+                            if show-watching : Setting { icon: @image-url("img/skip-next.svg"); title: "Episodes that haven't aired"; Mid { Toggle { on: show-upcoming; toggled(v) => { root.set-home("upcoming", v ? 1 : 0); } } } }
+                            if show-watching : Setting { icon: @image-url("img/bookmark.svg"); title: "Premieres of saved shows"; detail: "The first episode of a show in your library, a week before and after it airs."; last: true; Mid { Toggle { on: show-premieres; toggled(v) => { root.set-home("premieres", v ? 1 : 0); } } } }
+                        }
+                        Labeled { text: "Episodes"; }
+                        Panel {
+                            Setting { icon: @image-url("img/episodes.svg"); title: "Hide pictures of unwatched episodes"; detail: "Shows the series picture instead, so nothing is spoiled."; Mid { Toggle { on: hide-spoilers; toggled(v) => { root.set-home("spoilers", v ? 1 : 0); } } } }
+                            Setting { icon: @image-url("img/calendar.svg"); title: "Tell me when an episode is out"; detail: "A Windows notification for shows in your library, while Oxide is open."; last: true; Mid { Toggle { on: notify; toggled(v) => { root.set-home("notify", v ? 1 : 0); } } } }
+                        }
+                        Labeled { text: "Rows"; }
+                        if home-lines.length == 0 : Note { text: "Add an addon with lists to fill Home."; }
+                        if home-lines.length > 0 : HorizontalLayout { alignment: start; Btn { text: "Sort by addon"; clicked => { open-line = -1; root.edit-row("addons", 0, ""); } } }
+                        if home-lines.length > 0 : Panel {
+                            for r[i] in home-lines : VerticalLayout {
+                                Setting {
+                                    icon: r.list ? @image-url("img/library.svg") : @image-url("img/folder.svg"); title: r.title; detail: r.detail; last: i == home-lines.length - 1 || open-line == i;
+                                    Mid { Btn { text: open-line == i ? "Close" : "Edit"; clicked => { open-line = open-line == i ? -1 : i; } } }
+                                    Mid { Toggle { on: r.on; toggled(v) => { root.edit-row("show", i, ""); } } }
+                                }
+                                if open-line == i : VerticalLayout {
+                                    padding-left: 78 * Theme.u;
+                                    padding-right: 20 * Theme.u;
+                                    padding-bottom: 18 * Theme.u;
+                                    spacing: 12 * Theme.u;
+                                    HorizontalLayout {
+                                        spacing: 10 * Theme.u;
+                                        row-name := Field { text: r.title; placeholder: "Leave empty for the usual name"; accepted(t) => { root.edit-row("name", i, t); } }
+                                        Mid { Btn { text: "Rename"; clicked => { root.edit-row("name", i, row-name.text); } } }
+                                    }
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        spacing: 10 * Theme.u;
+                                        if r.up : Btn { text: "Move up"; clicked => { open-line = i - 1; root.edit-row("up", i, ""); } }
+                                        if r.down : Btn { text: "Move down"; clicked => { open-line = i + 1; root.edit-row("down", i, ""); } }
+                                        if r.list : Btn { text: r.banner ? "Take out of the banner" : "Use in the banner"; clicked => { root.edit-row("banner", i, ""); } }
+                                    }
+                                }
+                            }
+                        }
                     }
                     if category == 4 : VerticalLayout {
                         spacing: 18 * Theme.u;

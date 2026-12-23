@@ -1,5 +1,5 @@
 use crate::json::{flag, int, list, text};
-use crate::store::{Change, Entry, Progress, watched_key};
+use crate::store::{Change, Entry, HomeRow, Progress, watched_key};
 use crate::addon::{Meta, normalize_url};
 use crate::collections;
 use anyhow::{Result, anyhow, bail};
@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use tokio::sync::Mutex;
 
 const OFFICIAL: &str = "https://api.nuvio.tv";
+const HOME: &str = "home_catalog_shared";
 
 #[derive(Debug, Default)]
 pub struct Restored {
@@ -33,15 +34,50 @@ fn merge_addons(mut rows: Vec<Value>, changes: &[Change]) -> Vec<Value> {
     rows
 }
 
-fn home_rows(home: &Value) -> Vec<(String, bool, String)> {
+fn row_key(r: &Value) -> Option<String> {
+    Some(if flag(r, "is_collection") {
+        format!("collection_{}", text(r, "collection_id")?)
+    } else {
+        format!("{}:{}:{}", text(r, "addon_id")?, text(r, "type")?, text(r, "catalog_id")?)
+    })
+}
+
+fn new_row(key: &str) -> Value {
+    let collection = key.strip_prefix("collection_");
+    let mut parts = if collection.is_some() { "" } else { key }.splitn(3, ':');
+    let mut part = || parts.next().unwrap_or_default();
+    json!({"addon_id": part(), "type": part(), "catalog_id": part(), "is_collection": collection.is_some(), "collection_id": collection.unwrap_or_default(), "key": key})
+}
+
+fn merge_home(old: &Value, change: &Change) -> Value {
+    let Change::Home { rows, show_type, hide_unreleased } = change else { return old.clone() };
+    let items = list(old, "items");
+    let known: Vec<_> = items.iter().map(row_key).collect();
+    let mut out: Vec<Value> = rows
+        .iter()
+        .map(|(key, on, title)| {
+            let mut row = known.iter().position(|k| k.as_ref() == Some(key)).map_or_else(|| new_row(key), |i| items[i].clone());
+            row["enabled"] = json!(on);
+            row["custom_title"] = json!(title);
+            row
+        })
+        .collect();
+    out.extend(items.iter().zip(&known).filter(|(_, k)| !rows.iter().any(|r| Some(&r.0) == k.as_ref())).map(|(r, _)| r.clone()));
+    for (i, row) in out.iter_mut().enumerate() {
+        row["order"] = json!(i);
+    }
+    let mut new = old.clone();
+    new["items"] = json!(out);
+    new["show_catalog_type"] = json!(show_type);
+    new["hide_unreleased_content"] = json!(hide_unreleased);
+    new
+}
+
+fn home_rows(home: &Value) -> Vec<HomeRow> {
     let mut rows: Vec<_> = list(home, "items")
         .iter()
         .filter_map(|r| {
-            let key = if flag(r, "is_collection") {
-                format!("collection_{}", text(r, "collection_id")?)
-            } else {
-                format!("{}:{}:{}", text(r, "addon_id")?, text(r, "type")?, text(r, "catalog_id")?)
-            };
+            let key = row_key(r)?;
             let on = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
             Some((int(r, "order").unwrap_or(0), (key, on, text(r, "custom_title").unwrap_or_default())))
         })
@@ -70,8 +106,9 @@ pub struct Pulled {
     pub progress: Vec<Progress>,
     pub watched: Vec<String>,
     pub collections: Option<Vec<Value>>,
-    pub rows: Vec<(String, bool, String)>,
+    pub rows: Vec<HomeRow>,
     pub show_type: Option<bool>,
+    pub hide_unreleased: Option<bool>,
     pub tmdb_key: Option<String>,
 }
 
@@ -226,10 +263,10 @@ impl Account {
         )?;
         let (collections, home, keys) = tokio::join!(
             self.pull_rpc("collections", json!({"p_profile_id": id})),
-            self.pull_rpc("home_catalog_settings", json!({"p_profile_id": id, "p_platform": "home_catalog_shared"})),
+            self.raw_home(id),
             self.pull_rpc("provider_credentials", json!({"p_profile_id": id})),
         );
-        let home = home.ok().and_then(|h| h.first()?.get("settings_json").cloned()).unwrap_or_default();
+        let home = home.unwrap_or_default();
         let rows = json!({"rows": addons});
         Ok(Pulled {
             addons: list(&rows, "rows")
@@ -274,6 +311,7 @@ impl Account {
             collections: collections.ok().map(|c| c.first().map(|c| list(c, "collections_json").to_vec()).unwrap_or_default()),
             rows: home_rows(&home),
             show_type: home.get("show_catalog_type").and_then(Value::as_bool),
+            hide_unreleased: home.get("hide_unreleased_content").and_then(Value::as_bool),
             tmdb_key: keys.ok().and_then(|k| k.iter().find(|k| text(k, "provider").is_some_and(|p| p.eq_ignore_ascii_case("tmdb"))).and_then(|k| text(k.get("credential_json")?, "api_key"))),
         })
     }
@@ -305,6 +343,15 @@ impl Account {
             None | Some(Value::Null) => Ok(vec![]),
             Some(Value::Array(all)) => Ok(all.clone()),
             _ => bail!("Nuvio's collections couldn't be read"),
+        }
+    }
+
+    async fn raw_home(&self, profile: i64) -> Result<Value> {
+        let rows = self.pull_rpc("home_catalog_settings", json!({"p_profile_id": profile, "p_platform": HOME})).await?;
+        match rows.first().map(|h| &h["settings_json"]) {
+            None | Some(Value::Null) => Ok(json!({})),
+            Some(home @ Value::Object(_)) => Ok(home.clone()),
+            _ => bail!("Nuvio's Home settings couldn't be read"),
         }
     }
 
@@ -364,14 +411,15 @@ impl Account {
     }
 
     pub async fn backup(&self, profile: i64) -> Result<Value> {
-        let (addons, collections, library, progress, watched) = tokio::try_join!(
+        let (home, addons, collections, library, progress, watched) = tokio::try_join!(
+            self.raw_home(profile),
             self.raw_addons(profile),
             self.raw_collections(profile),
             self.pages(|page| ("library", json!({"p_profile_id": profile, "p_limit": 500, "p_offset": page * 500})), 500),
             self.pull_rpc("watch_progress", json!({"p_profile_id": profile})),
             self.pages(|page| ("watched_items", json!({"p_profile_id": profile, "p_page": page + 1, "p_page_size": 1000})), 1000),
         )?;
-        Ok(json!({"profile": profile, "library": library, "progress": progress, "watched": watched, "addons": addons, "collections": collections}))
+        Ok(json!({"profile": profile, "library": library, "progress": progress, "watched": watched, "addons": addons, "collections": collections, "home": home}))
     }
 
     pub async fn push(&self, profile: i64, client: &str, changes: &[Change]) -> Result<()> {
@@ -401,7 +449,7 @@ impl Account {
                     "content_id": id, "content_type": kind, "title": title, "season": season, "episode": episode, "watched_at": at,
                 })),
                 Change::Unwatched { id, season, episode } => (5, json!({"content_id": id, "season": season, "episode": episode})),
-                Change::Addon { .. } | Change::DropAddon { .. } | Change::Collection { .. } | Change::DropCollection { .. } | Change::CollectionOrder { .. } => continue,
+                Change::Addon { .. } | Change::DropAddon { .. } | Change::Collection { .. } | Change::DropCollection { .. } | Change::CollectionOrder { .. } | Change::Home { .. } => continue,
             };
             groups[group].2.push(row);
         }
@@ -422,6 +470,14 @@ impl Account {
             let changed = collections::change(rows.clone(), changes);
             if changed != rows {
                 self.send(profile, client, "sync_push_collections", "p_collections_json", &changed).await?;
+            }
+        }
+        if let Some(change) = changes.iter().find(|c| c.is_home()) {
+            let old = self.raw_home(profile).await?;
+            let new = merge_home(&old, change);
+            if new != old {
+                let body = json!({"p_profile_id": profile, "p_platform": HOME, "p_settings_json": new, "p_origin_client_id": client});
+                self.call(Method::POST, "rpc/sync_push_home_catalog_settings", Some(&body)).await?;
             }
         }
         Ok(())

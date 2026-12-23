@@ -19,6 +19,8 @@ Oxide has fewer features, which is part of the difference.
 ## What it does
 
 - Home with Continue Watching and your addon catalogs, search, details, and library
+- Reorder, rename and hide the rows on Home, pick the lists for the banner, and set the poster size and corners
+- A calendar of new episodes for the shows you save or watch, and Windows notifications when an episode is out
 - Your Nuvio collections on Home. You can create, edit, reorder and delete them in Settings
 - Season posters on series pages, with a switch to a plain list
 - Cast photos and pages, trailers, similar titles and the rest of a film series on the details page. Trailers open on YouTube in your browser
@@ -41,7 +43,7 @@ Oxide has fewer features, which is part of the difference.
 
 ## What it doesn't do
 
-- Sync covers your addons, collections, library, watched marks and progress. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
+- Sync covers your addons, collections, Home rows, library, watched marks and progress. The other Home options stay on this PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
 - Cast pages, similar titles and film series come from TMDB and need your own TMDB key. Without one you still see the cast, trailers and basic details.
 - Collections can use lists from your addons and from TMDB. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
 - No Trakt, Simkl, watch parties, or plugins.
@@ -49,6 +51,7 @@ Oxide has fewer features, which is part of the difference.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
 - Torrents are off until you allow them or connect a debrid account. Downloads of torrents always connect directly.
 - You can't browse the files that are already in your debrid account.
+- Notifications for new episodes come only while Oxide is open.
 - Downloads run only while Oxide is open, and playlist streams (.m3u8, .mpd) can't be downloaded.
 
 Oxide does not host or provide any content. What you see depends on the addons you add.

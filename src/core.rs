@@ -1,11 +1,14 @@
 use crate::details::Stop;
+use crate::home::{CONTINUE, UPCOMING};
+use crate::schedule::{short_date, today};
 use crate::sources::Picking;
-use crate::{AddonRow, App, CastRow, TrailerRow, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
+use crate::{AddonRow, AirRow, HomeLine, App, CastRow, TrailerRow, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
 use anyhow::{Result, anyhow};
 use crate::editor::Draft;
 use nuvio::about::About;
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
-use nuvio::collections::{self, Collection};
+use nuvio::calendar::{self, Show};
+use nuvio::collections;
 use nuvio::downloads::size;
 use nuvio::engine::Engine;
 use nuvio::images::{Images, Pixels, blurred, cache_name};
@@ -30,8 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const FOLDER: &str = "nuvio:folder";
 const COVER: (u32, u32) = (480, 480);
-const ROW_ITEMS: usize = 30;
-const CONTINUE: &str = "continue";
+pub const ROW_ITEMS: usize = 30;
 const HEROES: usize = 8;
 pub const POSTER: (u32, u32) = (240, 360);
 const SCREEN: (u32, u32) = (1920, 1080);
@@ -64,12 +66,12 @@ pub enum Which {
 
 pub struct Line {
     pub key: String,
-    source: Option<(Manifest, Catalog)>,
-    metas: Vec<Meta>,
+    pub source: Option<(Manifest, Catalog)>,
+    pub metas: Vec<Meta>,
     pub items: Rc<VecModel<Poster>>,
-    covers: Vec<Vec<String>>,
-    fetched: bool,
-    images: bool,
+    pub covers: Vec<Vec<String>>,
+    pub fetched: bool,
+    pub images: bool,
 }
 
 pub struct Feed {
@@ -115,6 +117,7 @@ pub enum Slot {
     Cast(u64, usize),
     Trailer(u64, usize),
     Person(u64),
+    Airing(u64, usize),
 }
 
 #[derive(Clone)]
@@ -162,7 +165,7 @@ pub struct Core {
     pub sync_after: bool,
     pub flushed_at: i64,
     profiles: Vec<Profile>,
-    home: Feed,
+    pub home: Feed,
     results: Feed,
     history: Vec<Stop>,
     generation: u64,
@@ -170,6 +173,13 @@ pub struct Core {
     pub about: About,
     pub shown_about: (u64, About),
     pub about_rows: Feed,
+    pub shows: Vec<Show>,
+    pub checking: bool,
+    pub month: i64,
+    pub day: i64,
+    pub airing: Rc<VecModel<AirRow>>,
+    pub airing_gen: u64,
+    pub home_lines: Rc<VecModel<HomeLine>>,
     pub person: Option<(i64, String)>,
     pub person_gen: u64,
     pub person_rows: Feed,
@@ -189,7 +199,7 @@ pub struct Core {
     library_sort: i32,
     heroes: Vec<Meta>,
     discover: Vec<(String, Vec<(Manifest, Catalog)>)>,
-    metas: HashMap<String, Rc<Meta>>,
+    pub metas: HashMap<String, Rc<Meta>>,
     pub detail: Option<Meta>,
     seasons: Vec<i64>,
     season_posters: Posters,
@@ -221,26 +231,11 @@ pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-fn day_number(date: &str) -> Option<i64> {
-    let mut parts = date.get(..10)?.split('-').map(|n| n.parse::<i64>().ok());
-    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
-}
-
 pub fn pretty_date(date: &str) -> Option<String> {
     let mut parts = date.get(..10)?.split('-');
     let (y, m, d) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<u8>().ok()?);
     let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].get(m.checked_sub(1)?)?;
     Some(format!("{month} {d}, {y}"))
-}
-
-fn airs(v: &Video) -> Option<String> {
-    let days = day_number(v.released.as_deref()?)? - now_ms() / 86_400_000;
-    Some(if days <= 1 { "Airs tomorrow".into() } else { format!("Airs in {days} days") })
 }
 
 fn facts(m: &Meta, genres: usize) -> String {
@@ -279,23 +274,23 @@ fn ago(at: i64) -> String {
     }
 }
 
-fn today() -> String {
-    day(now_ms())
-}
-
 fn day(ms: i64) -> String {
-    let days = ms / 86_400_000 + 719_468;
-    let era = days / 146_097;
-    let doe = days - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{:04}-{:02}-{:02}", yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
+    let (y, m, d) = calendar::date(ms / calendar::DAY);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn released(v: &Video) -> bool {
-    v.released.as_deref().is_none_or(|r| r.get(..10).unwrap_or(r) <= today().as_str())
+pub fn airs(v: &Video) -> Option<String> {
+    let on = calendar::air(v.released.as_deref()?)?.0;
+    Some(match on - today() {
+        ..=0 => "Airs today".into(),
+        1 => "Airs tomorrow".into(),
+        days @ 2..=7 => format!("Airs in {days} days"),
+        _ => format!("Airs {}", short_date(on)),
+    })
+}
+
+pub fn released(v: &Video) -> bool {
+    v.released.as_deref().and_then(calendar::air).is_none_or(|(_, at)| at <= now_ms())
 }
 
 fn main_episodes(meta: &Meta) -> Vec<Video> {
@@ -342,11 +337,11 @@ pub fn poster(m: &Meta, state: &State) -> Poster {
     Poster { id: m.id.as_str().into(), kind: m.kind.as_str().into(), title: m.name.as_str().into(), note: m.release_info.clone().unwrap_or_default().into(), watched, ..Default::default() }
 }
 
-fn catalog_key(m: &Manifest, c: &Catalog) -> String {
+pub fn catalog_key(m: &Manifest, c: &Catalog) -> String {
     format!("{}:{}:{}", m.id, c.kind, c.id)
 }
 
-fn kind_name(kind: &str) -> String {
+pub fn kind_name(kind: &str) -> String {
     match kind {
         "movie" => "Movies".into(),
         "series" => "Series".into(),
@@ -354,7 +349,7 @@ fn kind_name(kind: &str) -> String {
     }
 }
 
-async fn find_meta(client: &Client, manifests: &[Manifest], dir: &Path, kind: &str, id: &str) -> Result<Meta> {
+pub async fn find_meta(client: &Client, manifests: &[Manifest], dir: &Path, kind: &str, id: &str) -> Result<Meta> {
     let mut last = anyhow!("None of your addons has details for this title");
     for m in manifests.iter().filter(|m| m.supports("meta", kind, id)) {
         match client.meta(m, kind, id).await {
@@ -458,6 +453,13 @@ impl Core {
             grid_metas: vec![],
             menu: vec![],
             menu_gen: 0,
+            shows: vec![],
+            checking: false,
+            month: 0,
+            day: 0,
+            airing: Rc::new(VecModel::default()),
+            airing_gen: 0,
+            home_lines: Rc::new(VecModel::default()),
             restart: None,
         };
         core.ui.set_home(ModelRc::from(core.home.rows.clone()));
@@ -472,6 +474,8 @@ impl Core {
         core.ui.set_episodes(ModelRc::from(core.episodes.clone()));
         core.ui.set_player_episodes(ModelRc::from(core.player_episodes.clone()));
         core.ui.set_seasons(ModelRc::from(core.season_rows.clone()));
+        core.ui.set_home_lines(ModelRc::from(core.home_lines.clone()));
+        core.ui.set_airing(ModelRc::from(core.airing.clone()));
         CORE.with(|c| *c.borrow_mut() = Some(core));
         Ok(())
     }
@@ -484,6 +488,7 @@ impl Core {
         self.rebuild_home();
         self.refresh_manifests();
         self.look_for_update();
+        self.watch_schedule();
         let images = self.images.clone();
         self.rt.spawn_blocking(move || images.trim());
         if self.state.locked {
@@ -721,6 +726,9 @@ impl Core {
         if to == Page::Library {
             self.show_library();
         }
+        if to == Page::Calendar {
+            self.show_calendar();
+        }
         if to == Page::Downloads {
             self.show_downloads();
         }
@@ -767,6 +775,11 @@ impl Core {
                 }
             }
             Slot::Grid(id, i) if id == self.grid_gen => fill(&self.grid, i, p),
+            Slot::Airing(id, i) if id == self.airing_gen => {
+                if let Some(row) = self.airing.row_data(i) {
+                    self.airing.set_row_data(i, AirRow { image: picture(p), ready: true, ..row });
+                }
+            }
             Slot::Episode(id, i) if id == self.detail_gen => {
                 if let Some(mut row) = self.episodes.row_data(i) {
                     row.image = picture(p);
@@ -851,137 +864,6 @@ impl Core {
         }
     }
 
-    pub fn rebuild_home(&mut self) {
-        let manifests = self.state.manifests();
-        self.ui.set_empty(self.state.addons.is_empty());
-        enum Row {
-            List(Manifest, Catalog),
-            Folders(Collection),
-        }
-        let mut wanted: Vec<(String, String, Row)> = vec![];
-        let mut seen = HashSet::new();
-        for m in &manifests {
-            for c in m.home_catalogs() {
-                let key = catalog_key(m, c);
-                if seen.insert(key.clone()) {
-                    wanted.push((key, self.titled(&c.name, &c.kind), Row::List(m.clone(), c.clone())));
-                }
-            }
-        }
-        wanted.extend(self.state.collections.iter().map(|c| (format!("collection_{}", c.id), c.title.clone(), Row::Folders(c.clone()))));
-        let order: HashMap<&str, (usize, bool, &str)> =
-            self.state.rows.iter().enumerate().map(|(i, (k, on, title))| (k.as_str(), (i, *on, title.as_str()))).collect();
-        wanted.retain(|w| order.get(w.0.as_str()).is_none_or(|o| o.1));
-        wanted.sort_by_key(|w| (!matches!(&w.2, Row::Folders(c) if c.pinned), order.get(w.0.as_str()).map_or(usize::MAX, |o| o.0)));
-        let mut old: Vec<Line> = std::mem::take(&mut self.home.lines);
-        let mut rows = vec![];
-        let take = |old: &mut Vec<Line>, key: &str| old.iter().position(|l| l.key == key).map(|i| old.swap_remove(i));
-        let line = take(&mut old, CONTINUE).unwrap_or_else(|| feed_line(CONTINUE.into()));
-        rows.push(FeedRow { title: "Continue Watching".into(), wide: true, items: ModelRc::from(line.items.clone()), ..Default::default() });
-        self.home.lines.push(line);
-        for (key, title, row) in wanted {
-            let title = order.get(key.as_str()).map(|o| o.2).filter(|t| !t.is_empty()).map_or(title, str::to_string);
-            let mut line = take(&mut old, &key).unwrap_or_else(|| feed_line(key));
-            match row {
-                Row::List(m, c) => {
-                    line.source = Some((m, c));
-                    rows.push(FeedRow { title: title.into(), more: true, items: ModelRc::from(line.items.clone()), ..Default::default() });
-                }
-                Row::Folders(c) => {
-                    line.covers = folder::covers(&c.folders);
-                    line.items.set_vec(folder::cards(&c.id, &c.folders));
-                    line.images = false;
-                    rows.push(folder::row(&title, &line.items));
-                }
-            }
-            self.home.lines.push(line);
-        }
-        self.home.rows.set_vec(rows);
-        self.refresh_continue();
-        self.home_visible(0, 1000);
-        self.pick_heroes();
-    }
-
-    fn continue_index(&self) -> Option<usize> {
-        self.home.lines.iter().position(|l| l.key == CONTINUE)
-    }
-
-    fn refresh_continue(&mut self) {
-        let recent: Vec<Progress> = self.state.recent().into_iter().take(ROW_ITEMS).cloned().collect();
-        let mut items = vec![];
-        let mut metas = vec![];
-        let mut lookup = vec![];
-        for p in recent {
-            let cached = self.known_meta(&p.kind, &p.content_id);
-            if cached.is_none() {
-                lookup.push((p.kind.clone(), p.content_id.clone()));
-                if p.finished() || p.name.is_empty() {
-                    continue;
-                }
-            }
-            let mut meta = Meta { id: p.content_id.clone(), kind: p.kind.clone(), name: p.name.clone(), poster: p.poster.clone(), background: p.background.clone().or(p.poster.clone()), ..Default::default() };
-            if let Some(c) = &cached {
-                meta.name = c.name.clone();
-                meta.poster = c.poster.clone().or(meta.poster);
-                meta.background = c.background.clone().or(meta.background);
-            }
-            let mut item = Poster { progress: if p.finished() { 0.0 } else { p.fraction() }, ..poster(&meta, &self.state) };
-            item.note = p.episode_title.clone().unwrap_or_default().into();
-            if let (Some(s), Some(e)) = (p.season, p.episode) {
-                item.over = format!("S{s} E{e}").into();
-            }
-            let video = if p.finished() {
-                let Some(next) = cached.as_ref().and_then(|c| self.state.next_after(c, &p.video_id)) else { continue };
-                item.tag = if released(next) { "Next up".into() } else if let Some(when) = airs(next) { when.into() } else { continue };
-                Some(next)
-            } else {
-                let left = (p.duration_ms - p.position_ms).max(0) / 60_000;
-                if p.duration_ms > 0 {
-                    item.tag = if left >= 60 { format!("{}h {}m left", left / 60, left % 60) } else { format!("{left}m left") }.into();
-                }
-                cached.as_ref().and_then(|c| c.videos.iter().find(|v| v.id == p.video_id))
-            };
-            if let Some(v) = video {
-                item.over = format!("S{} E{}", v.season, v.episode).into();
-                item.note = v.title.as_str().into();
-                meta.background = v.thumbnail.clone().or(meta.background);
-            }
-            items.push(item);
-            metas.push(meta);
-        }
-        let Some(at) = self.continue_index() else { return };
-        if items.is_empty() && lookup.is_empty() {
-            self.home.lines.remove(at);
-            self.home.rows.remove(at);
-            return;
-        }
-        let line = &mut self.home.lines[at];
-        let same = line.metas.iter().map(|m| (&m.id, &m.background)).eq(metas.iter().map(|m| (&m.id, &m.background)));
-        for (i, item) in items.iter_mut().enumerate() {
-            if let Some(old) = line.items.row_data(i).filter(|o| same && o.ready) {
-                item.image = old.image;
-                item.ready = true;
-            }
-        }
-        line.items.set_vec(items);
-        line.metas = metas;
-        line.fetched = true;
-        if !same || !line.images {
-            line.images = false;
-            self.load_images(Which::Home, at);
-        }
-        if !lookup.is_empty() {
-            let (client, manifests, dir) = (self.client.clone(), self.state.manifests(), self.dir.clone());
-            self.rt.spawn(async move {
-                let jobs = lookup.iter().map(|(kind, id)| find_meta(&client, &manifests, &dir, kind, id));
-                let got = futures_util::future::join_all(jobs).await;
-                if got.iter().any(Result::is_ok) {
-                    post(Core::refresh_continue);
-                }
-            });
-        }
-    }
-
     pub fn known_meta(&mut self, kind: &str, id: &str) -> Option<Rc<Meta>> {
         let key = format!("meta:{kind}:{id}");
         if !self.metas.contains_key(&key) {
@@ -990,8 +872,11 @@ impl Core {
         self.metas.get(&key).cloned()
     }
 
-    fn pick_heroes(&mut self) {
-        let lists: Vec<Vec<&Meta>> = self.home.lines.iter().filter(|l| l.key != CONTINUE).map(|l| l.metas.iter().filter(|m| m.background.is_some() && m.description.is_some()).collect()).filter(|l: &Vec<&Meta>| !l.is_empty()).take(2).collect();
+    pub fn pick_heroes(&mut self) {
+        let chosen = |l: &Line| self.state.home.banner.contains(&l.key);
+        let any = self.home.lines.iter().any(chosen);
+        let used = |l: &&Line| !self.state.home.no_banner && if any { chosen(l) } else { l.source.is_some() };
+        let lists: Vec<Vec<&Meta>> = self.home.lines.iter().filter(used).map(|l| l.metas.iter().filter(|m| m.background.is_some() && m.description.is_some()).collect()).filter(|l: &Vec<&Meta>| !l.is_empty()).take(2).collect();
         let mut picked: Vec<Meta> = vec![];
         for i in 0..HEROES {
             for m in lists.iter().filter_map(|l| l.get(i)) {
@@ -1059,7 +944,7 @@ impl Core {
             if y <= (top + tall) as f32 {
                 last = i;
             }
-            y += if row.wide { 266.0 } else if row.tall > 0.0 { row.tall + 100.0 } else { 374.0 };
+            y += self.row_height(&row);
         }
         let (from, to) = (first.saturating_sub(1), last + 3);
         for i in 0..self.home.lines.len() {
@@ -1074,7 +959,7 @@ impl Core {
         }
     }
 
-    fn load_line(&mut self, i: usize) {
+    pub fn load_line(&mut self, i: usize) {
         if !self.home.lines[i].images && !(self.home.lines[i].metas.is_empty() && self.home.lines[i].covers.is_empty()) {
             self.load_images(Which::Home, i);
         }
@@ -1124,6 +1009,9 @@ impl Core {
     }
 
     pub fn fill_line(&mut self, which: Which, key: &str, mut metas: Vec<Meta>) {
+        if self.state.home.hide_unreleased && matches!(which, Which::Home | Which::Search | Which::Shelf) {
+            metas.retain(|m| !calendar::unreleased(m, now_ms()));
+        }
         metas.truncate(ROW_ITEMS);
         let items: Vec<Poster> = metas.iter().map(|m| poster(m, &self.state)).collect();
         let feed = self.feed(which);
@@ -1145,7 +1033,7 @@ impl Core {
         self.load_images(which, i);
     }
 
-    fn load_images(&mut self, which: Which, i: usize) {
+    pub fn load_images(&mut self, which: Which, i: usize) {
         let line = &mut self.feed(which).lines[i];
         line.images = true;
         if !line.covers.is_empty() {
@@ -1156,7 +1044,7 @@ impl Core {
             return;
         }
         let key = line.key.clone();
-        if key == CONTINUE {
+        if key == CONTINUE || key == UPCOMING {
             let metas = line.metas.clone();
             for (n, m) in metas.into_iter().enumerate() {
                 let usual = self.known_meta(&m.kind, &m.id).and_then(|k| k.background.clone());
@@ -1283,7 +1171,7 @@ impl Core {
         }
         let Some((m, c)) = self.grid_source.clone() else { return };
         self.ui.set_grid_more(false);
-        let (client, id, skip, genre) = (self.client.clone(), self.grid_gen, self.grid.row_count(), self.grid_genre.clone());
+        let (client, id, skip, genre) = (self.client.clone(), self.grid_gen, self.grid_metas.len(), self.grid_genre.clone());
         self.rt.spawn(async move {
             let at = skip.to_string();
             let mut extra: Vec<(&str, &str)> = genre.iter().map(|g| ("genre", g.as_str())).collect();
@@ -1297,13 +1185,14 @@ impl Core {
                 }
                 match got {
                     Ok(metas) => {
-                        let known: HashSet<SharedString> = core.grid.iter().map(|p| p.id).collect();
-                        let fresh: Vec<Meta> = metas.into_iter().filter(|m| !known.contains(m.id.as_str())).collect();
+                        let known: HashSet<String> = core.grid_metas.iter().map(|m| m.id.clone()).collect();
+                        let fresh: Vec<Meta> = metas.into_iter().filter(|m| !known.contains(&m.id)).collect();
                         core.ui.set_grid_more(!fresh.is_empty() && c.extras.iter().any(|e| e == "skip"));
                         core.grid_metas.extend(fresh.iter().cloned());
-                        for (i, m) in fresh.iter().enumerate() {
+                        let hide = core.state.home.hide_unreleased;
+                        for m in fresh.iter().filter(|m| !hide || !calendar::unreleased(m, now_ms())) {
                             core.grid.push(poster(m, &core.state));
-                            core.image(m.poster.as_ref(), POSTER, Slot::Grid(id, skip + i));
+                            core.image(m.poster.as_ref(), POSTER, Slot::Grid(id, core.grid.row_count() - 1));
                         }
                     }
                     Err(e) => core.toast(format!("Couldn't load this list: {e}")),
@@ -1541,7 +1430,8 @@ impl Core {
     fn detail_gen_images(&mut self, videos: &[&Video], meta: &Meta) {
         self.episodes.set_vec(self.episode_rows(videos, meta));
         for (i, v) in videos.iter().enumerate().take(80) {
-            self.first_image([&v.thumbnail, &meta.background].into_iter().flatten().cloned().collect(), (500, 300), Slot::Episode(self.detail_gen, i));
+            let thumb = v.thumbnail.as_ref().filter(|_| !self.state.home.hide_spoilers || self.episode_state(&meta.id, v).0);
+            self.first_image([thumb, meta.background.as_ref()].into_iter().flatten().cloned().collect(), (500, 300), Slot::Episode(self.detail_gen, i));
         }
     }
 
@@ -1648,22 +1538,18 @@ impl Core {
     }
 
     pub fn continue_menu(&mut self, item: Poster) {
-        let Some(p) = self.state.recent().into_iter().find(|p| p.content_id == item.id.as_str()).cloned() else { return };
-        let cached = self.known_meta(&p.kind, &p.content_id);
-        let Some(line) = self.continue_index().map(|i| &self.home.lines[i]) else { return };
-        let Some(shown) = line.metas.iter().find(|m| m.id == p.content_id).cloned() else { return };
-        let meta = cached.unwrap_or_else(|| Rc::new(shown.clone()));
-        let video = if p.finished() { self.state.next_after(&meta, &p.video_id) } else { meta.videos.iter().find(|v| v.id == p.video_id) }.cloned();
+        let Some((shown, target, started)) = self.watching(&item.id) else { return };
+        let (meta, video) = (Rc::new(target.meta.clone()), target.video.clone());
         let mut choices: Vec<Choice> = vec![("info", "Go to details".into(), Action::Open(shown.clone()))];
-        if p.season.is_none() || video.is_some() {
-            if !p.finished() {
-                choices.push(("replay", "Start from beginning".into(), Action::Restart(Target { meta: (*meta).clone(), video: video.clone() })));
+        if shown.kind == "movie" || video.is_some() {
+            if started {
+                choices.push(("replay", "Start from beginning".into(), Action::Restart(target)));
             }
             if video.as_ref().is_none_or(released) {
                 choices.push(("check-circle", "Mark as watched".into(), Action::Mark(meta.clone(), video.into_iter().collect(), true)));
             }
         }
-        choices.push(("delete", "Remove".into(), Action::Dismiss(p.content_id.clone())));
+        choices.push(("delete", "Remove".into(), Action::Dismiss(shown.id.clone())));
         self.ui.global::<Menu>().set_watched(false);
         self.ui.global::<Menu>().set_saved(false);
         let note: Vec<&str> = [item.over.as_str(), item.note.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
@@ -1933,8 +1819,9 @@ impl Core {
     }
 
     pub fn show_settings(&mut self) {
-        let s = &self.state;
         self.show_rules();
+        self.show_home_settings();
+        let s = &self.state;
         self.ui.set_autoplay(s.autoplay_next);
         self.ui.set_sync_subs(!s.no_sub_sync);
         self.ui.set_look_up_parts(!s.no_skip_lookup);
@@ -2080,16 +1967,22 @@ impl Core {
     }
 
     fn apply(&mut self, data: Pulled, from_server: bool) {
-        if !data.rows.is_empty() {
-            self.state.rows = data.rows;
+        let mine = self.state.outbox.iter().any(Change::is_home) || (self.state.home.own_rows && !self.state.two_way);
+        if !mine {
+            if !data.rows.is_empty() {
+                self.state.rows = data.rows;
+            }
+            if let Some(show) = data.show_type {
+                self.state.hide_type = !show;
+            }
+            if let Some(hide) = data.hide_unreleased {
+                self.state.home.hide_unreleased = hide;
+            }
         }
         if let Some(collections) = data.collections {
             self.state.collection_rows = collections::change(collections, &self.state.outbox);
             self.state.collections = collections::parse(&serde_json::json!(self.state.collection_rows));
             self.show_collections();
-        }
-        if let Some(show) = data.show_type {
-            self.state.hide_type = !show;
         }
         if let Some(key) = data.tmdb_key {
             self.set_tmdb_key(&key);
@@ -2111,6 +2004,7 @@ impl Core {
         self.show_settings();
         self.rebuild_home();
         self.refresh_manifests();
+        self.refresh_shows();
         if self.ui.get_page() == Page::Library {
             self.show_library();
         }
@@ -2295,7 +2189,8 @@ impl Core {
         self.flushing = true;
         self.flushed_at = now_ms();
         let (changes, client) = (self.state.outbox.clone(), self.client_id.clone());
-        let folder = (!self.state.full_backup && changes.iter().any(|c| c.is_addon() || c.is_collection())).then(|| self.dir.join("backups"));
+        let first = |c: &Change| ((c.is_addon() || c.is_collection()) && !self.state.full_backup) || (c.is_home() && !self.state.home_backup);
+        let folder = changes.iter().any(first).then(|| self.dir.join("backups"));
         self.rt.spawn(async move {
             let got = async {
                 if let Some(folder) = &folder {
@@ -2309,6 +2204,7 @@ impl Core {
                 match got {
                     Ok(()) if c.state.profile == profile => {
                         c.state.full_backup |= folder.is_some();
+                        c.state.home_backup |= folder.is_some();
                         c.state.settle(&changes);
                         c.save();
                         c.flush();
@@ -2348,6 +2244,7 @@ impl Core {
                         c.change(|s| {
                             s.two_way = true;
                             s.full_backup = true;
+                            s.home_backup = true;
                         });
                         c.toast("Backup saved. Changes on this profile now go to Nuvio.");
                     }

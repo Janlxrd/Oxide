@@ -1,5 +1,6 @@
 pub mod about;
 pub mod addon;
+pub mod calendar;
 pub mod collections;
 pub mod debrid;
 pub mod downloads;
@@ -14,6 +15,7 @@ pub mod store;
 pub mod stream;
 pub mod subsync;
 pub mod sync;
+pub mod toast;
 pub mod tune;
 pub mod update;
 pub mod usenet;

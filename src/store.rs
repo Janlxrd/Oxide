@@ -64,6 +64,7 @@ pub enum Change {
     Collection { id: String, value: serde_json::Value },
     DropCollection { id: String },
     CollectionOrder { ids: Vec<String> },
+    Home { rows: Vec<HomeRow>, show_type: bool, hide_unreleased: bool },
 }
 
 impl Change {
@@ -77,11 +78,16 @@ impl Change {
             Change::Addon { url, .. } | Change::DropAddon { url } => (3, url.clone()),
             Change::Collection { id, .. } | Change::DropCollection { id } => (4, id.clone()),
             Change::CollectionOrder { .. } => (5, String::new()),
+            Change::Home { .. } => (6, String::new()),
         }
     }
 
     pub fn is_collection(&self) -> bool {
-        self.slot().0 > 3
+        matches!(self.slot().0, 4 | 5)
+    }
+
+    pub fn is_home(&self) -> bool {
+        self.slot().0 == 6
     }
 
     pub fn is_addon(&self) -> bool {
@@ -99,6 +105,26 @@ impl Change {
     }
 }
 
+pub type HomeRow = (String, bool, String);
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Home {
+    pub no_banner: bool,
+    pub banner: Vec<String>,
+    pub hide_unreleased: bool,
+    pub no_watching: bool,
+    pub no_upcoming: bool,
+    pub no_premieres: bool,
+    pub watching_order: usize,
+    pub open_details: bool,
+    pub hide_spoilers: bool,
+    pub notify: bool,
+    pub poster: Option<usize>,
+    pub corners: Option<usize>,
+    pub own_rows: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -110,7 +136,8 @@ pub struct State {
     pub sub_size: i64,
     pub autoplay_next: bool,
     pub allow_torrents: bool,
-    pub rows: Vec<(String, bool, String)>,
+    pub rows: Vec<HomeRow>,
+    pub home: Home,
     pub hide_type: bool,
     pub no_hover: bool,
     pub season_text: bool,
@@ -143,6 +170,7 @@ pub struct State {
     pub server_watched: HashSet<String>,
     pub server_addons: HashMap<String, bool>,
     pub full_backup: bool,
+    pub home_backup: bool,
     pub downloads: Vec<Download>,
 }
 
@@ -275,6 +303,19 @@ impl State {
         out
     }
 
+    pub fn arrange_rows(&mut self, order: &[String]) {
+        let find = |key: &String| self.rows.iter().find(|r| r.0 == *key).cloned().unwrap_or_else(|| (key.clone(), true, String::new()));
+        let mut wanted = order.iter().map(find).collect::<Vec<_>>().into_iter();
+        for row in &mut self.rows {
+            if order.contains(&row.0)
+                && let Some(next) = wanted.next()
+            {
+                *row = next;
+            }
+        }
+        self.rows.extend(wanted);
+    }
+
     pub fn mark(&mut self, key: String, video_id: &str, on: bool, now: i64) {
         let progress = self.progress.get_mut(video_id);
         if on {
@@ -369,6 +410,8 @@ impl State {
             self.server_watched.clear();
             self.server_addons.clear();
             self.full_backup = false;
+            self.home_backup = false;
+            self.home.own_rows = false;
         }
     }
 
@@ -638,6 +681,15 @@ mod tests {
         s.merge_progress([p("a", "a", 9, 5)]);
         s.merge_progress([Progress { key: "theirs".into(), ..p("a", "a", 1, 1) }]);
         assert!(s.progress["a"].position_ms == 5 && s.progress["a"].server_key() == "theirs");
+    }
+
+    #[test]
+    fn moving_rows_leaves_unknown_ones_in_place() {
+        let mut s = State::fresh();
+        s.rows = ["a", "phone", "b"].iter().map(|k| (k.to_string(), *k != "b", format!("{k}!"))).collect();
+        s.arrange_rows(&["b".into(), "new".into(), "a".into()]);
+        let got: Vec<_> = s.rows.iter().map(|r| (r.0.as_str(), r.1, r.2.as_str())).collect();
+        assert_eq!(got, [("b", false, "b!"), ("phone", true, "phone!"), ("new", true, ""), ("a", true, "a!")]);
     }
 
     #[test]
