@@ -20,6 +20,7 @@ Oxide has fewer features, which is part of the difference.
 
 - Home with Continue Watching and your addon catalogs, search, details, and library
 - Your Nuvio collections on Home, in the order you set in Nuvio
+- A preview card when you rest the mouse on a poster
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
 - A Sources panel in the player to switch streams while you watch
 - Resume, audio and subtitle tracks, subtitle size, and next episode autoplay

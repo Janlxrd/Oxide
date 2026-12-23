@@ -4,9 +4,9 @@ use nuvio::{addon::Client, import, stream::Source};
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let got = import::read(&import::nuvio_dir(), 1)?;
-    println!("addons {} library {} progress {} watched {} home rows {}", got.data.addons.len(), got.data.library.len(), got.data.progress.len(), got.data.watched.len(), got.rows.len());
+    println!("addons {} library {} progress {} watched {} home rows {}", got.addons.len(), got.library.len(), got.progress.len(), got.watched.len(), got.rows.len());
     let client = Client::new(reqwest::Client::builder().user_agent("NuvioRs").build()?);
-    let lines = join_all(got.data.addons.iter().enumerate().map(|(i, a)| {
+    let lines = join_all(got.addons.iter().enumerate().map(|(i, a)| {
         let client = client.clone();
         async move {
             let state = if a.enabled { "on" } else { "off" };

@@ -1,4 +1,4 @@
-use crate::{AddonRow, App, Details, Episode, FeedRow, Hero, Menu, MenuItem, Page, Poster, StreamRow, Tag, folder, offline, playback};
+use crate::{AddonRow, App, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, StreamRow, Tag, folder, offline, playback};
 use anyhow::{Result, anyhow};
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
 use nuvio::collections::Collection;
@@ -92,6 +92,8 @@ pub enum Slot {
     Behind(u64),
     Download(String),
     Cover(u64),
+    HoverArt(u64),
+    HoverLogo(u64),
 }
 
 #[derive(Clone)]
@@ -165,6 +167,8 @@ pub struct Core {
     pub listed: Option<Target>,
     found: Vec<Option<Found>>,
     failed: usize,
+    hover_gen: u64,
+    hovered: Option<Meta>,
     stream_filter: Option<String>,
     pub shown_streams: Vec<Stream>,
     waiting_torrent: Option<Stream>,
@@ -358,6 +362,8 @@ impl Core {
             listed: None,
             found: vec![],
             failed: 0,
+            hover_gen: 0,
+            hovered: None,
             stream_filter: None,
             shown_streams: vec![],
             waiting_torrent: None,
@@ -531,6 +537,14 @@ impl Core {
                     self.ui.set_folder_cover(picture(p));
                     self.ui.set_folder_covered(true);
                 }
+            }
+            Slot::HoverArt(id) if id == self.hover_gen => {
+                self.ui.global::<Hover>().set_art(picture(p));
+                self.ui.global::<Hover>().set_has_art(true);
+            }
+            Slot::HoverLogo(id) if id == self.hover_gen => {
+                self.ui.global::<Hover>().set_logo(picture(p));
+                self.ui.global::<Hover>().set_has_logo(true);
             }
             Slot::Behind(id) if id == self.menu_gen => {
                 self.ui.global::<Menu>().set_behind(picture(p));
@@ -1240,17 +1254,62 @@ impl Core {
         menu.set_shown(true);
     }
 
-    pub fn poster_menu(&mut self, p: Poster) {
+    fn shown_meta(&self, p: &Poster) -> Option<Meta> {
         let known = self.home.lines.iter().chain(&self.results.lines).chain(&self.library.lines).chain(&self.shelf.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library);
-        let Some(meta) = known.into_iter().find(|m| m.id == p.id.as_str() && m.kind == p.kind.as_str()).cloned() else { return };
+        known.into_iter().find(|m| m.id == p.id.as_str() && m.kind == p.kind.as_str()).cloned()
+    }
+
+    fn title_choices(&self, meta: &Meta) -> [Choice; 2] {
+        let save = if self.state.library.iter().any(|m| m.id == meta.id) { ("delete", "Remove from library".into(), Action::Save(meta.clone())) } else { ("add", "Add to library".into(), Action::Save(meta.clone())) };
+        let mark = if seen(&meta.id, &self.state) { ("check-circle", "Mark as unwatched".into(), Action::MarkTitle(meta.clone(), false)) } else { ("check-circle-outline", "Mark as watched".into(), Action::MarkTitle(meta.clone(), true)) };
+        [save, mark]
+    }
+
+    pub fn hover_title(&mut self, p: Poster) {
+        let Some(mut meta) = self.shown_meta(&p) else { return };
+        if let Some(full) = self.known_meta(&meta.kind, &meta.id) {
+            meta.background = full.background.clone().or(meta.background);
+            meta.logo = full.logo.clone().or(meta.logo);
+            meta.description = full.description.clone().or(meta.description);
+        }
+        self.hover_gen = self.next_gen();
+        let hover = self.ui.global::<Hover>();
+        let kind = if meta.kind == "movie" { "Movie".into() } else { kind_name(&meta.kind) };
+        let year = meta.release_info.clone().filter(|r| !r.is_empty());
+        let rating = meta.rating.as_ref().filter(|r| !r.is_empty()).map(|r| format!("IMDb {r}"));
+        hover.set_facts([Some(kind), year, rating].into_iter().flatten().collect::<Vec<_>>().join(" • ").into());
+        hover.set_genres(meta.genres.iter().take(3).cloned().collect::<Vec<_>>().join(" • ").into());
+        hover.set_text(meta.description.clone().unwrap_or_default().trim().into());
+        hover.set_has_art(false);
+        hover.set_has_logo(false);
+        self.first_image([meta.background.clone(), meta.poster.clone()].into_iter().flatten().collect(), (840, 472), Slot::HoverArt(self.hover_gen));
+        self.first_image(meta.logo.iter().cloned().collect(), (360, 104), Slot::HoverLogo(self.hover_gen));
+        self.hovered = Some(meta);
+        self.mark_hover();
+    }
+
+    fn mark_hover(&self) {
+        let Some(meta) = &self.hovered else { return };
+        let hover = self.ui.global::<Hover>();
+        hover.set_watched(seen(&meta.id, &self.state));
+        hover.set_saved(self.state.library.iter().any(|m| m.id == meta.id));
+    }
+
+    pub fn pick_hover(&mut self, index: usize) {
+        let Some(meta) = self.hovered.clone() else { return };
+        self.menu = self.title_choices(&meta).into_iter().map(|c| c.2).collect();
+        self.pick_menu(index);
+        self.mark_hover();
+    }
+
+    pub fn poster_menu(&mut self, p: Poster) {
+        let Some(meta) = self.shown_meta(&p) else { return };
         let saved = self.state.library.iter().any(|m| m.id == meta.id);
         let watched = seen(&meta.id, &self.state);
         self.ui.global::<Menu>().set_watched(watched);
         self.ui.global::<Menu>().set_saved(saved && self.ui.get_page() != Page::Library);
         let note = meta.release_info.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| kind_name(&meta.kind));
-        let save = if saved { ("delete", "Remove from library".into(), Action::Save(meta.clone())) } else { ("add", "Add to library".into(), Action::Save(meta.clone())) };
-        let mark = if watched { ("check-circle", "Mark as unwatched".into(), Action::MarkTitle(meta.clone(), false)) } else { ("check-circle-outline", "Mark as watched".into(), Action::MarkTitle(meta.clone(), true)) };
-        self.open_menu(&meta.name, &note, meta.poster.iter().cloned().collect(), false, vec![save, mark]);
+        self.open_menu(&meta.name, &note, meta.poster.iter().cloned().collect(), false, self.title_choices(&meta).into());
     }
 
     pub fn continue_menu(&mut self, item: Poster) {
@@ -1574,6 +1633,7 @@ impl Core {
     pub fn show_settings(&mut self) {
         let s = &self.state;
         self.ui.set_autoplay(s.autoplay_next);
+        self.ui.global::<Hover>().set_enabled(!s.no_hover);
         self.ui.set_torrents(s.allow_torrents);
         self.ui.set_audio_lang(s.audio_lang.as_str().into());
         self.ui.set_sub_lang(s.sub_lang.as_str().into());

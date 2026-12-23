@@ -74,6 +74,9 @@ fn wire(ui: &App) {
     ui.on_add_addon(|u| with(|c| c.add_addon(u.trim())));
     ui.on_toggle_addon(|i| with(|c| c.toggle_addon(i as usize)));
     ui.on_remove_addon(|i| with(|c| c.remove_addon(i as usize)));
+    ui.on_set_hover(|v| with(|c| c.change(|s| s.no_hover = !v)));
+    ui.global::<Hover>().on_load(|p| with(|c| c.hover_title(p)));
+    ui.global::<Hover>().on_pick(|i| with(|c| c.pick_hover(i as usize)));
     ui.on_set_autoplay(|v| with(|c| c.change(|s| s.autoplay_next = v)));
     ui.on_set_torrents(|v| with(|c| c.change(|s| s.allow_torrents = v)));
     ui.on_answer_torrents(|v| with(|c| c.answer_torrents(v)));

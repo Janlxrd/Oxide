@@ -36,6 +36,27 @@ export global Menu {
     callback pick(int);
 }
 
+export global Hover {
+    in property <bool> enabled;
+    in-out property <bool> shown;
+    in-out property <int> left;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> w;
+    in-out property <Poster> data;
+    in property <image> art;
+    in property <bool> has-art;
+    in property <image> logo;
+    in property <bool> has-logo;
+    in property <string> facts;
+    in property <string> genres;
+    in property <string> text;
+    in property <bool> watched;
+    in property <bool> saved;
+    callback load(Poster);
+    callback pick(int);
+}
+
 export global Theme {
     in-out property <length> w: 1280px;
     in-out property <length> h: 760px;
@@ -276,8 +297,22 @@ export component PosterCard inherits Rectangle {
     callback clicked;
     property <length> art: self.width * 1.48;
     property <float> grow: a.has-hover ? 1.045 : 1;
+    property <bool> rested;
     animate grow { duration: 150ms; easing: ease-out; }
     height: art + 65 * Theme.u;
+    Timer {
+        interval: 2s;
+        running: a.has-hover && !a.pressed && !rested && Hover.enabled && !Hover.shown && !Menu.shown;
+        triggered => {
+            rested = true;
+            Hover.x = root.absolute-position.x;
+            Hover.y = root.absolute-position.y;
+            Hover.w = root.width;
+            Hover.data = data;
+            Hover.load(data);
+            Hover.shown = true;
+        }
+    }
     Rectangle {
         width: root.width * grow;
         height: art * grow;
@@ -294,6 +329,7 @@ export component PosterCard inherits Rectangle {
     Text { y: art + 31 * Theme.u + (grow - 1) * 80 * Theme.u; x: 0; width: 100%; text: data.note; color: Theme.dim; font-size: 12 * Theme.u; font-weight: 600; overflow: elide; }
     a := TouchArea {
         mouse-cursor: pointer;
+        changed has-hover => { if !self.has-hover { rested = false; Hover.left += 1; } }
         clicked => { root.clicked(); }
         pointer-event(e) => {
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
@@ -438,10 +474,9 @@ component FeedLine inherits Rectangle {
                 property <float> pulse: 0.6 + 0.3 * sin(mod(animation-tick() / 1ms, 1400) / 1400 * 360deg);
                 for i in 12 : Rectangle { x: pad + i * step; y: 8 * Theme.u; width: step - 10 * Theme.u; height: art; border-radius: 12 * Theme.u; background: Theme.raised; opacity: pulse; }
             }
-            animate content-x { duration: 260ms; easing: ease-out; }
         }
-        if hover.has-hover && flick.content-x < -1px : Slide { x: 8 * Theme.u; y: art / 2 - 14 * Theme.u; icon: @image-url("img/left.svg"); clicked => { flick.content-x = min(0px, flick.content-x + flick.width * 0.8); } }
-        if hover.has-hover && flick.content-x > least + 1px : Slide { x: parent.width - 56 * Theme.u; y: art / 2 - 14 * Theme.u; icon: @image-url("img/right.svg"); clicked => { flick.content-x = max(least, flick.content-x - flick.width * 0.8); } }
+        if hover.has-hover && flick.content-x < -1px : Slide { x: 8 * Theme.u; y: art / 2 - 14 * Theme.u; icon: @image-url("img/left.svg"); clicked => { flick.scroll-to({ x: max(0px, -flick.content-x - flick.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
+        if hover.has-hover && flick.content-x > least + 1px : Slide { x: parent.width - 56 * Theme.u; y: art / 2 - 14 * Theme.u; icon: @image-url("img/right.svg"); clicked => { flick.scroll-to({ x: min(-least, -flick.content-x + flick.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
     }
 }
 
@@ -695,6 +730,82 @@ export component StreamList inherits Rectangle {
                     clicked => { if !s.playing { root.pick(s.index); } }
                     pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu(s.index); } }
                 }
+            }
+        }
+    }
+}
+
+export component HoverCard inherits Rectangle {
+    callback open(Poster);
+    property <float> p: 0;
+    property <int> departures: Hover.left;
+    animate p { duration: closing.running ? 170ms : 260ms; easing: ease-out; }
+    function close() { p = 0; closing.running = true; }
+    changed departures => { leaving.running = true; }
+    init => { p = 1; }
+    leaving := Timer { interval: 120ms; running: false; triggered => { self.running = false; if !whole.has-hover { close(); } } }
+    closing := Timer { interval: 170ms; running: false; triggered => { self.running = false; Hover.shown = false; } }
+    width: 420 * Theme.u;
+    height: art.height + body.preferred-height;
+    x: clamp(Hover.x + (Hover.w - self.width) / 2, 16 * Theme.u, max(16 * Theme.u, Theme.w - self.width - 16 * Theme.u));
+    y: clamp(Hover.y - 24 * Theme.u, 16 * Theme.u, max(16 * Theme.u, Theme.h - self.height - 16 * Theme.u)) + (1 - p) * 20 * Theme.u;
+    opacity: p;
+    border-radius: 16 * Theme.u;
+    border-width: 1px;
+    border-color: #ffffff29;
+    background: Theme.bg;
+    drop-shadow-color: #000000b0;
+    drop-shadow-blur: 28 * Theme.u;
+    whole := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => { if !self.has-hover { leaving.running = true; } }
+        clicked => { Hover.shown = false; root.open(Hover.data); }
+        scroll-event(e) => { Hover.shown = false; return reject; }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                Hover.shown = false;
+                Menu.x = Hover.x;
+                Menu.y = Hover.y;
+                Menu.w = Hover.w;
+                Menu.h = Hover.w * 1.48;
+                Menu.image = Hover.data.image;
+                Menu.ready = Hover.data.ready;
+                Menu.poster(Hover.data);
+            }
+        }
+        art := Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: self.width * 9 / 16;
+            border-top-left-radius: 15 * Theme.u;
+            border-top-right-radius: 15 * Theme.u;
+            clip: true;
+            background: Theme.raised;
+            if Hover.has-art : Image { width: 100%; height: 100%; source: Hover.art; image-fit: cover; }
+            Rectangle { background: @linear-gradient(180deg, #0d0d0d00 0%, #0d0d0d14 58%, #0d0d0df0 100%); }
+            if Hover.has-logo : Image { x: 18 * Theme.u; y: parent.height - self.height - 14 * Theme.u; width: 180 * Theme.u; height: 52 * Theme.u; source: Hover.logo; image-fit: contain; horizontal-alignment: left; vertical-alignment: bottom; }
+            if !Hover.has-logo : Text { x: 18 * Theme.u; y: parent.height - self.height - 16 * Theme.u; width: parent.width - 36 * Theme.u; text: Hover.data.title; color: Theme.text; font-size: 24 * Theme.u; font-weight: 700; overflow: elide; }
+            if Hover.watched : Check { x: parent.width - self.width - 10 * Theme.u; y: 10 * Theme.u; }
+        }
+        body := VerticalLayout {
+            y: art.height;
+            height: self.preferred-height;
+            padding: 18 * Theme.u;
+            padding-top: 14 * Theme.u;
+            spacing: 10 * Theme.u;
+            Text { text: Hover.facts; color: #c9ccd0; font-size: 14 * Theme.u; font-weight: 600; overflow: elide; }
+            if Hover.genres != "" : Text { text: Hover.genres; color: Theme.dim; font-size: 14 * Theme.u; overflow: elide; }
+            if Hover.text != "" : Rectangle {
+                height: min(full.preferred-height, 60 * Theme.u);
+                clip: true;
+                full := Text { width: parent.width; height: parent.height; text: Hover.text; color: Theme.text; font-size: 14 * Theme.u; wrap: word-wrap; overflow: elide; vertical-alignment: top; }
+            }
+            HorizontalLayout {
+                spacing: 10 * Theme.u;
+                Btn { width: whole.width - 136 * Theme.u; primary: true; text: "View Details"; clicked => { Hover.shown = false; root.open(Hover.data); } }
+                Round { size: 40 * Theme.u; icon-size: 20 * Theme.u; background: #2a2a2a; icon: Hover.watched ? @image-url("img/check-circle.svg") : @image-url("img/check-circle-outline.svg"); clicked => { Hover.pick(1); } }
+                Round { size: 40 * Theme.u; icon-size: 20 * Theme.u; background: #2a2a2a; icon: Hover.saved ? @image-url("img/check.svg") : @image-url("img/add.svg"); clicked => { Hover.pick(0); } }
             }
         }
     }

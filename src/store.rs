@@ -96,6 +96,7 @@ pub struct State {
     pub allow_torrents: bool,
     pub rows: Vec<(String, bool, String)>,
     pub hide_type: bool,
+    pub no_hover: bool,
     pub collections: Vec<Collection>,
     pub addons: Vec<Entry>,
     pub library: Vec<Meta>,

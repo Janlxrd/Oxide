@@ -35,3 +35,6 @@ opt-level = 2
 lto = "thin"
 codegen-units = 4
 strip = true
+
+[patch.crates-io]
+i-slint-backend-winit = { path = "vendor/i-slint-backend-winit" }

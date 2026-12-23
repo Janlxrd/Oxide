@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, StreamRow, Tag, StreamList, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, StreamRow, Tag, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem }
+export { Poster, FeedRow, Episode, StreamRow, Tag, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem, Hover }
 
 component Big inherits Text {
     color: Theme.text;
@@ -384,6 +384,8 @@ export component App inherits Window {
     callback toggle-addon(int);
     callback remove-addon(int);
     callback set-autoplay(bool);
+    callback set-hover(bool);
+    changed page => { Hover.shown = false; }
     callback set-torrents(bool);
     callback answer-torrents(bool);
     callback set-langs(string, string);
@@ -565,6 +567,7 @@ export component App inherits Window {
                     Category { icon: @image-url("img/person.svg"); text: "Account"; active: category == 0; clicked => { category = 0; } }
                     Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { category = 1; } }
                     Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { category = 2; } }
+                    Category { icon: @image-url("img/home.svg"); text: "Home"; active: category == 3; clicked => { category = 3; } }
                 }
                 Wordmark { x: 24 * Theme.u; y: parent.height - 78 * Theme.u; size: 34 * Theme.u; }
                 Note { x: 24 * Theme.u; y: parent.height - 36 * Theme.u; font-size: 12 * Theme.u; text: "Version " + version; }
@@ -578,7 +581,7 @@ export component App inherits Window {
                     padding: 34 * Theme.u;
                     spacing: 18 * Theme.u;
                     alignment: start;
-                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : "Addons"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
+                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : "Home"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
                     if category == 0 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         if signed-in : Panel {
@@ -625,6 +628,9 @@ export component App inherits Window {
                             icon: @image-url("img/subs.svg"); title: "Subtitle size"; detail: sub-size; last: true;
                             Mid { Range { width: 200 * Theme.u; height: 24 * Theme.u; value: (sub-size - 24) / 56; picked(v) => { root.set-sub-size(round(24 + v * 56)); } } }
                         }
+                    }
+                    if category == 3 : Panel {
+                        Setting { icon: @image-url("img/info.svg"); title: "Preview when you rest on a poster"; Mid { Toggle { on: Hover.enabled; toggled(v) => { root.set-hover(v); } } } }
                     }
                     if category == 2 : VerticalLayout {
                         spacing: 18 * Theme.u;
@@ -738,11 +744,10 @@ export component App inherits Window {
                         property <int> start: episode-start;
                         changed start => { self.content-x = max(least, -start * step); }
                         init => { self.content-x = max(least, -episode-start * step); }
-                        animate content-x { duration: 260ms; easing: ease-out; }
                         for e[i] in episodes : EpisodeCard { x: pad + i * step; y: 0; data: e; clicked => { root.play-episode(e.id); } }
                     }
-                    if hover.has-hover && eps.content-x < -1px : Round { x: 10 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/left.svg"); clicked => { eps.content-x = min(0px, eps.content-x + eps.width * 0.8); } }
-                    if hover.has-hover && eps.content-x > least + 1px : Round { x: parent.width - 58 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/right.svg"); clicked => { eps.content-x = max(least, eps.content-x - eps.width * 0.8); } }
+                    if hover.has-hover && eps.content-x < -1px : Round { x: 10 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/left.svg"); clicked => { eps.scroll-to({ x: max(0px, -eps.content-x - eps.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
+                    if hover.has-hover && eps.content-x > least + 1px : Round { x: parent.width - 58 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/right.svg"); clicked => { eps.scroll-to({ x: min(-least, -eps.content-x + eps.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
                 }
                 if details.cast != "" : HorizontalLayout { padding-left: pad; Text { text: "Cast"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; } }
                 if details.cast != "" : HorizontalLayout { padding-left: pad; padding-right: pad; Text { text: details.cast; color: #c9ccd0; font-size: 15 * Theme.u; wrap: word-wrap; } }
@@ -1043,6 +1048,7 @@ export component App inherits Window {
         }
     }
 
+    if Hover.shown : HoverCard { open(item) => { root.open(item); } }
     if Menu.shown : ActionMenu { width: 100%; height: 100%; }
 
     if toast != "" : Rectangle {
