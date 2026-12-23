@@ -80,6 +80,15 @@ export component Round inherits Rectangle {
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+export component Wordmark inherits HorizontalLayout {
+    in property <length> size;
+    height: size;
+    spacing: size * 0.25;
+    alignment: start;
+    Image { source: @image-url("img/icon.png"); width: size; height: size; }
+    Text { text: "Oxide"; color: Theme.text; font-size: size * 0.72; font-weight: 700; vertical-alignment: center; }
+}
+
 export component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> primary;

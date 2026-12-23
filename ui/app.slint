@@ -1,5 +1,5 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Poster, FeedRow, Episode, StreamRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, StreamRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
 export { Poster, FeedRow, Episode, StreamRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem }
@@ -341,7 +341,7 @@ export component App inherits Window {
         if page == Page.home && empty : VerticalLayout {
             alignment: center;
             spacing: 18 * Theme.u;
-            HorizontalLayout { alignment: center; Image { source: @image-url("img/logo.png"); height: 72 * Theme.u; width: 227 * Theme.u; } }
+            HorizontalLayout { alignment: center; Wordmark { size: 72 * Theme.u; } }
             Note { horizontal-alignment: center; font-size: 15 * Theme.u; text: can-import ? "No addons yet. Copy them from the Nuvio app on this PC, or sign in." : "No addons yet. Sign in to Nuvio or add an addon by its link."; }
             HorizontalLayout {
                 alignment: center;
@@ -424,7 +424,7 @@ export component App inherits Window {
                     Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { category = 1; } }
                     Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { category = 2; } }
                 }
-                Image { x: 24 * Theme.u; y: parent.height - 78 * Theme.u; height: 34 * Theme.u; width: 107 * Theme.u; source: @image-url("img/logo.png"); image-fit: contain; }
+                Wordmark { x: 24 * Theme.u; y: parent.height - 78 * Theme.u; size: 34 * Theme.u; }
                 Note { x: 24 * Theme.u; y: parent.height - 36 * Theme.u; font-size: 12 * Theme.u; text: "Version " + version; }
             }
             ScrollView {
