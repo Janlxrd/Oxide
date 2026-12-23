@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 mod core;
+mod offline;
 mod playback;
 
 use crate::core::{Core, with};
@@ -50,6 +51,12 @@ fn wire(ui: &App) {
     ui.on_pick_season(|i| with(|c| c.show_season(i as usize)));
     ui.on_play_episode(|id| with(|c| c.play_episode(&id)));
     ui.on_pick_stream(|i| with(|c| c.pick_stream(i as usize)));
+    ui.on_open_downloads(|| with(Core::open_downloads));
+    ui.on_open_folder(|| with(Core::open_folder));
+    ui.on_pick_download(|id| with(|c| c.pick_download(&id)));
+    ui.on_download_button(|id| with(|c| c.download_button(&id)));
+    ui.on_download_action(|| with(Core::pause_or_resume_all));
+    ui.on_answer_delete(|v| with(|c| c.answer_delete(v)));
     ui.on_pick_addon(|i| with(|c| c.filter_streams(i)));
     ui.on_import_nuvio(|| with(Core::import_nuvio));
     ui.on_sign_in(|e, p| with(|c| c.sign_in(e.to_string(), p.to_string())));
@@ -81,5 +88,7 @@ fn wire(ui: &App) {
     menu.on_resume(|p| with(|c| c.continue_menu(p)));
     menu.on_episode(|id| with(|c| c.episode_menu(&id)));
     menu.on_season(|i| with(|c| c.season_menu(i as usize)));
+    menu.on_stream(|i| with(|c| c.stream_menu(i as usize)));
+    menu.on_download(|id| with(|c| c.download_menu(&id)));
     menu.on_pick(|i| with(|c| c.pick_menu(i as usize)));
 }

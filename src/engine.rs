@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const API_VERSION: u32 = 3;
@@ -81,9 +81,25 @@ struct Inner {
     raw: Raw,
     torrents: Vec<String>,
     stream: Option<String>,
+    playing: Option<String>,
+    waiting: Vec<u64>,
+    dropped: Vec<u64>,
+    events: Vec<Event>,
 }
 
 unsafe impl Send for Inner {}
+
+pub struct Opened {
+    engine: Arc<Engine>,
+    id: String,
+    pub url: String,
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.engine.close(&self.engine.inner.lock().unwrap(), &self.id);
+    }
+}
 
 pub struct Engine {
     lib: Library,
@@ -143,7 +159,7 @@ impl Engine {
             if status != 0 || raw.is_null() {
                 bail!("The torrent engine didn't start (code {status})");
             }
-            Ok(Self { lib, inner: Mutex::new(Inner { raw, torrents: vec![], stream: None }) })
+            Ok(Self { lib, inner: Mutex::new(Inner { raw, torrents: vec![], stream: None, playing: None, waiting: vec![], dropped: vec![], events: vec![] }) })
         }
     }
 
@@ -158,75 +174,124 @@ impl Engine {
         bail!("Torrent engine: {message}")
     }
 
-    fn wait(&self, raw: Raw, request: u64, kind: u32, cancelled: &dyn Fn() -> bool) -> Result<Event> {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let poll = unsafe { self.lib.get::<unsafe extern "C" fn(Raw, *mut Event) -> u32>(b"nuvio_engine_poll_event")? };
-        let init = unsafe { self.lib.get::<unsafe extern "C" fn(*mut Event, u32)>(b"nuvio_engine_event_init_sized")? };
-        while Instant::now() < deadline {
-            if cancelled() {
-                bail!("Cancelled");
-            }
-            let mut event: Event = unsafe { std::mem::zeroed() };
-            let status = unsafe {
+    fn next_event(&self, inner: &mut Inner, request: u64) -> Result<Option<Event>> {
+        unsafe {
+            let init = self.lib.get::<unsafe extern "C" fn(*mut Event, u32)>(b"nuvio_engine_event_init_sized")?;
+            let poll = self.lib.get::<unsafe extern "C" fn(Raw, *mut Event) -> u32>(b"nuvio_engine_poll_event")?;
+            loop {
+                let mut event: Event = std::mem::zeroed();
                 init(&mut event, size_of::<Event>() as u32);
-                poll(raw, &mut event)
-            };
-            if status == NO_EVENT {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            self.check(status)?;
-            if event.request_id != request {
-                continue;
-            }
-            if event.kind == kind {
-                return Ok(event);
-            }
-            if event.kind == 3 || event.kind == 6 {
-                let message = chars(&event.message);
-                bail!("{}", if message.is_empty() { "The torrent failed to start".into() } else { message });
+                let status = poll(inner.raw, &mut event);
+                if status == NO_EVENT {
+                    break;
+                }
+                self.check(status)?;
+                if inner.waiting.contains(&event.request_id) {
+                    inner.events.push(event);
+                } else if event.kind == 4 && inner.dropped.contains(&event.request_id) {
+                    self.close(inner, &chars(&event.stream_id));
+                }
             }
         }
-        bail!("No peers answered within a minute")
+        Ok(inner.events.iter().position(|e| e.request_id == request).map(|i| inner.events.remove(i)))
     }
 
-    pub fn start(&self, hash: &str, file_idx: Option<i64>, filename: Option<&str>, trackers: &[String], cancelled: &dyn Fn() -> bool) -> Result<String> {
+    fn wait(&self, request: u64, kind: u32, cancelled: &dyn Fn() -> bool) -> Result<Event> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let got = loop {
+            if cancelled() {
+                break Err(anyhow!("Cancelled"));
+            }
+            if Instant::now() > deadline {
+                break Err(anyhow!("No peers answered within a minute"));
+            }
+            let event = self.next_event(&mut self.inner.lock().unwrap(), request);
+            match event {
+                Err(e) => break Err(e),
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Ok(Some(e)) if e.kind == kind => break Ok(e),
+                Ok(Some(e)) if e.kind == 3 || e.kind == 6 => {
+                    let message = chars(&e.message);
+                    break Err(anyhow!("{}", if message.is_empty() { "The torrent failed to start".into() } else { message }));
+                }
+                Ok(Some(_)) => {}
+            }
+        };
+        let mut inner = self.inner.lock().unwrap();
+        inner.waiting.retain(|id| *id != request);
+        inner.events.retain(|e| e.request_id != request);
+        if got.is_err() {
+            inner.dropped.push(request);
+        }
+        got
+    }
+
+    fn prepare(&self, hash: &str, file_idx: Option<i64>, filename: Option<&str>, trackers: &[String], cancelled: &dyn Fn() -> bool) -> Result<(String, String)> {
         let magnet = CString::new(magnet(hash, trackers)?)?;
         let hash = hash.trim().to_lowercase();
-        let mut inner = self.inner.lock().unwrap();
-        self.stop_locked(&mut inner);
-        let raw = inner.raw;
-        if !inner.torrents.contains(&hash) {
-            let mut id = 0u64;
-            unsafe {
-                let mut req: TorrentRequest = std::mem::zeroed();
-                self.lib.get::<unsafe extern "C" fn(*mut TorrentRequest, u32)>(b"nuvio_engine_torrent_request_init_sized")?(&mut req, size_of::<TorrentRequest>() as u32);
-                req.magnet_uri = magnet.as_ptr();
-                let add = self.lib.get::<unsafe extern "C" fn(Raw, *const TorrentRequest, *mut u64) -> u32>(b"nuvio_engine_add_torrent")?;
-                self.check(add(raw, &req, &mut id))?;
+        let mut id = 0u64;
+        let known = {
+            let mut inner = self.inner.lock().unwrap();
+            let known = inner.torrents.contains(&hash);
+            if !known {
+                unsafe {
+                    let mut req: TorrentRequest = std::mem::zeroed();
+                    self.lib.get::<unsafe extern "C" fn(*mut TorrentRequest, u32)>(b"nuvio_engine_torrent_request_init_sized")?(&mut req, size_of::<TorrentRequest>() as u32);
+                    req.magnet_uri = magnet.as_ptr();
+                    let add = self.lib.get::<unsafe extern "C" fn(Raw, *const TorrentRequest, *mut u64) -> u32>(b"nuvio_engine_add_torrent")?;
+                    self.check(add(inner.raw, &req, &mut id))?;
+                }
+                inner.waiting.push(id);
             }
-            let added = self.wait(raw, id, 2, cancelled)?;
-            inner.torrents.push(chars(&added.torrent_id));
+            known
+        };
+        if !known {
+            let added = self.wait(id, 2, cancelled)?;
+            self.inner.lock().unwrap().torrents.push(chars(&added.torrent_id));
         }
         let torrent = CString::new(hash)?;
         let hint = filename.map(CString::new).transpose()?;
-        let mut id = 0u64;
-        unsafe {
-            let mut req: StreamRequest = std::mem::zeroed();
-            self.lib.get::<unsafe extern "C" fn(*mut StreamRequest, u32)>(b"nuvio_engine_stream_request_init_sized")?(&mut req, size_of::<StreamRequest>() as u32);
-            req.torrent_id = torrent.as_ptr();
-            req.file_index = file_idx.and_then(|i| u32::try_from(i).ok()).unwrap_or(ANY_FILE);
-            req.filename_hint = hint.as_ref().map_or(std::ptr::null(), |h| h.as_ptr());
-            let prepare = self.lib.get::<unsafe extern "C" fn(Raw, *const StreamRequest, *mut u64) -> u32>(b"nuvio_engine_prepare_stream")?;
-            self.check(prepare(raw, &req, &mut id))?;
+        {
+            let mut inner = self.inner.lock().unwrap();
+            unsafe {
+                let mut req: StreamRequest = std::mem::zeroed();
+                self.lib.get::<unsafe extern "C" fn(*mut StreamRequest, u32)>(b"nuvio_engine_stream_request_init_sized")?(&mut req, size_of::<StreamRequest>() as u32);
+                req.torrent_id = torrent.as_ptr();
+                req.file_index = file_idx.and_then(|i| u32::try_from(i).ok()).unwrap_or(ANY_FILE);
+                req.filename_hint = hint.as_ref().map_or(std::ptr::null(), |h| h.as_ptr());
+                let prepare = self.lib.get::<unsafe extern "C" fn(Raw, *const StreamRequest, *mut u64) -> u32>(b"nuvio_engine_prepare_stream")?;
+                self.check(prepare(inner.raw, &req, &mut id))?;
+            }
+            inner.waiting.push(id);
         }
-        let ready = self.wait(raw, id, 4, cancelled)?;
-        inner.stream = Some(chars(&ready.stream_id));
-        Ok(chars(&ready.stream_url))
+        let ready = self.wait(id, 4, cancelled)?;
+        Ok((chars(&ready.stream_id), chars(&ready.stream_url)))
     }
 
-    fn stop_locked(&self, inner: &mut Inner) {
-        let Some(stream) = inner.stream.take().and_then(|s| CString::new(s).ok()) else { return };
+    pub fn start(&self, hash: &str, file_idx: Option<i64>, filename: Option<&str>, trackers: &[String], cancelled: &dyn Fn() -> bool) -> Result<String> {
+        self.stop();
+        self.inner.lock().unwrap().playing = Some(hash.trim().to_lowercase());
+        let (id, url) = self.prepare(hash, file_idx, filename, trackers, cancelled)?;
+        let mut inner = self.inner.lock().unwrap();
+        if cancelled() {
+            self.close(&inner, &id);
+            bail!("Cancelled");
+        }
+        inner.stream = Some(id);
+        Ok(url)
+    }
+
+    pub fn open_download(self: &Arc<Self>, hash: &str, file_idx: Option<i64>, filename: Option<&str>, trackers: &[String], cancelled: &dyn Fn() -> bool) -> Result<Opened> {
+        let (id, url) = self.prepare(hash, file_idx, filename, trackers, cancelled)?;
+        Ok(Opened { engine: self.clone(), id, url })
+    }
+
+    pub fn is_playing(&self, hash: &str) -> bool {
+        self.inner.lock().unwrap().playing.as_deref() == Some(hash)
+    }
+
+    fn close(&self, inner: &Inner, stream: &str) {
+        let Ok(stream) = CString::new(stream) else { return };
         let mut id = 0u64;
         unsafe {
             if let Ok(stop) = self.lib.get::<unsafe extern "C" fn(Raw, *const c_char, *mut u64) -> u32>(b"nuvio_engine_stop_stream") {
@@ -236,7 +301,11 @@ impl Engine {
     }
 
     pub fn stop(&self) {
-        self.stop_locked(&mut self.inner.lock().unwrap());
+        let mut inner = self.inner.lock().unwrap();
+        inner.playing = None;
+        if let Some(stream) = inner.stream.take() {
+            self.close(&inner, &stream);
+        }
     }
 }
 

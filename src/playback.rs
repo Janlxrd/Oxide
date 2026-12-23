@@ -7,8 +7,8 @@ use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle, next_match};
 use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 thread_local! {
@@ -37,6 +37,23 @@ pub struct Session {
     id: u64,
     saved_at: i64,
     ended: bool,
+}
+
+pub fn engine(slot: &Mutex<Option<Arc<Engine>>>, dir: &Path) -> Result<Arc<Engine>> {
+    let mut slot = slot.lock().unwrap();
+    if let Some(engine) = &*slot {
+        return Ok(engine.clone());
+    }
+    let dll = library("nuvio_engine.dll").ok_or_else(|| anyhow!("nuvio_engine.dll is missing"))?;
+    let engine = Arc::new(Engine::open(&dll, dir)?);
+    *slot = Some(engine.clone());
+    Ok(engine)
+}
+
+pub fn preferred(all: Vec<Subtitle>, lang: &str, most: usize) -> Vec<Subtitle> {
+    let wanted = language_codes(lang);
+    let matches = |x: &Subtitle| language_codes(&x.lang).iter().any(|c| wanted.contains(c));
+    if all.iter().any(matches) { all.into_iter().filter(matches).take(most).collect() } else { all.into_iter().take(most).collect() }
 }
 
 fn library(name: &str) -> Option<PathBuf> {
@@ -195,13 +212,10 @@ impl Core {
             Source::Torrent { hash, file_idx, trackers } => {
                 let (engine, dir, current) = (self.engine.clone(), self.dir.clone(), self.start_id.clone());
                 self.rt.spawn_blocking(move || {
-                    let opened = engine.map_or_else(|| library("nuvio_engine.dll").ok_or_else(|| anyhow!("nuvio_engine.dll is missing")).and_then(|dll| Engine::open(&dll, &dir)).map(Arc::new), Ok);
-                    let engine = match opened {
+                    let engine = match self::engine(&engine, &dir) {
                         Ok(e) => e,
                         Err(e) => return post(move |c| c.playback_failed(id, e.to_string())),
                     };
-                    let keep = engine.clone();
-                    post(move |c| c.engine = Some(keep));
                     let got = engine.start(&hash, file_idx, stream.filename.as_deref(), &trackers, &|| current.load(Ordering::SeqCst) != id);
                     post(move |c| match got {
                         Ok(url) => c.load_media(id, url, vec![]),
@@ -341,9 +355,13 @@ impl Core {
         let old = self.player.take();
         std::thread::spawn(move || drop(old));
         self.ui.window().request_redraw();
-        if let Some(engine) = self.engine.clone() {
-            self.rt.spawn_blocking(move || engine.stop());
-        }
+        let engine = self.engine.clone();
+        self.rt.spawn_blocking(move || {
+            let engine = engine.lock().unwrap().clone();
+            if let Some(engine) = engine {
+                engine.stop();
+            }
+        });
         self.ui.set_full(false);
         self.ui.set_panel(0);
         self.ui.set_player_error("".into());
@@ -366,6 +384,9 @@ impl Core {
         }
         self.ui.set_player_episode(next.episode().into());
         self.ui.set_player_loading(true);
+        if let Some(id) = self.downloaded(&next) {
+            return self.play_download(id);
+        }
         let source = self.state.manifests().into_iter().find(|m| m.name == previous.addon);
         let client = self.client.clone();
         self.rt.spawn(async move {
@@ -388,7 +409,7 @@ impl Core {
                         if c.ui.get_page() == Page::Streams {
                             c.back();
                         }
-                        c.open_streams(next);
+                        c.open_streams(next, false);
                     }
                 }
             });
@@ -438,10 +459,9 @@ impl Core {
     }
 
     pub fn set_addon_subtitles(&mut self, id: u64, all: Vec<Subtitle>) {
-        let wanted = language_codes(&self.state.sub_lang);
+        let all = preferred(all, &self.state.sub_lang, 40);
         let Some(s) = self.player.as_mut().filter(|s| s.id == id) else { return };
-        let matches = |x: &Subtitle| language_codes(&x.lang).iter().any(|c| wanted.contains(c));
-        s.subtitles = if all.iter().any(matches) { all.into_iter().filter(matches).take(40).collect() } else { all.into_iter().take(40).collect() };
+        s.subtitles = all;
         self.show_addon_subtitles();
     }
 

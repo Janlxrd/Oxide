@@ -1,7 +1,10 @@
+use nuvio::downloads;
 use nuvio::engine::Engine;
 use nuvio::player::{Command, Media, Mpv, Snapshot};
+use nuvio::stream::{Source, Stream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn runtime(name: &str) -> PathBuf {
@@ -84,4 +87,62 @@ fn a_real_torrent_starts_and_serves_video() {
     }
     drop(engine);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "needs the internet"]
+fn a_torrent_downloads_while_another_stream_is_open() {
+    let dir = std::env::temp_dir().join(format!("nuvio-download-{}", std::process::id()));
+    let engine = Arc::new(Engine::open(&runtime("nuvio_engine.dll"), &dir).unwrap());
+    let sintel = "08ada5a7a6183aae1e09d831df6748d566095a10";
+    let get = |url: &str| -> usize {
+        let url = url.to_string();
+        tokio::runtime::Runtime::new().unwrap().block_on(async move { reqwest::Client::new().get(url).header("Range", "bytes=0-99999").timeout(Duration::from_secs(60)).send().await.unwrap().bytes().await.unwrap().len() })
+    };
+    let first = engine.open_download(sintel, None, None, &[], &|| false).unwrap();
+    assert!(!engine.is_playing(sintel));
+    assert_eq!(get(&first.url), 100_000);
+    let second = engine.open_download(sintel, Some(0), None, &[], &|| false).unwrap();
+    drop(first);
+    assert!(get(&second.url) > 0);
+    drop(second);
+    engine.start(sintel, None, None, &[], &|| false).unwrap();
+    assert!(engine.is_playing(sintel));
+    engine.stop();
+    assert!(!engine.is_playing(sintel));
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore = "needs the internet"]
+fn a_torrent_download_steps_aside_while_the_same_torrent_plays() {
+    let dir = std::env::temp_dir().join(format!("nuvio-aside-{}", std::process::id()));
+    let engine = Arc::new(Engine::open(&runtime("nuvio_engine.dll"), &dir).unwrap());
+    let sintel = "08ada5a7a6183aae1e09d831df6748d566095a10";
+    let source = Source::Torrent { hash: sintel.into(), file_idx: None, trackers: vec![] };
+    let stream = Stream { addon: String::new(), name: String::new(), description: String::new(), source, filename: None, binge_group: None, size: None, headers: vec![], subtitles: vec![] };
+    let (tx, rx) = channel();
+    let (path, worker) = (dir.join("sintel.mp4"), engine.clone());
+    let file = path.clone();
+    let job = std::thread::spawn(move || {
+        let tx = std::sync::Mutex::new(tx);
+        let http = downloads::client().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(downloads::run(&http, Some(&worker), &stream, &file, None, &|at, total| tx.lock().unwrap().send((at, total)).unwrap()))
+    });
+    rx.recv_timeout(Duration::from_secs(60)).unwrap();
+    engine.start(sintel, None, None, &[], &|| false).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let part = dir.join("sintel.mp4.part");
+    let size = || std::fs::metadata(&part).map_or(0, |m| m.len());
+    let before = size();
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(size(), before);
+    engine.stop();
+    job.join().unwrap().unwrap();
+    let total = rx.try_iter().last().unwrap().1.unwrap();
+    assert!(before < total);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), total);
+    drop(engine);
+    let _ = std::fs::remove_dir_all(dir);
 }

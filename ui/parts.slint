@@ -4,6 +4,7 @@ export struct Poster { id: string, kind: string, title: string, note: string, ov
 export struct FeedRow { title: string, status: string, more: bool, wide: bool, loading: bool, items: [Poster] }
 export struct Episode { id: string, label: string, title: string, overview: string, date: string, image: image, ready: bool, watched: bool, progress: float }
 export struct StreamRow { index: int, group: string, name: string, detail: string, note: string }
+export struct DownloadRow { id: string, header: string, action: string, title: string, subtitle: string, note: string, failed: bool, active: bool, progress: float, button: string, wide: bool, image: image, ready: bool }
 export struct TrackRow { id: int, label: string, selected: bool }
 export struct AddonRow { name: string, detail: string, enabled: bool }
 export struct Details { id: string, kind: string, title: string, facts: string, rating: string, description: string, genres: string, cast: string, saved: bool, action: string, loading: bool }
@@ -29,6 +30,8 @@ export global Menu {
     callback resume(Poster);
     callback episode(string);
     callback season(int);
+    callback stream(int);
+    callback download(string);
     callback pick(int);
 }
 
@@ -70,13 +73,15 @@ export component Round inherits Rectangle {
     in property <length> icon-size: 24 * Theme.u;
     in property <length> size: 48 * Theme.u;
     in property <color> hover: #3a3035;
+    in property <color> tint: Theme.text;
+    out property <bool> has-hover: a.has-hover;
     callback clicked;
     width: size;
     height: size;
     border-radius: self.height / 2;
     background: a.has-hover ? hover : #0000008c;
     animate background { duration: 150ms; }
-    Icon { source: root.icon; size: root.icon-size; }
+    Icon { source: root.icon; size: root.icon-size; colorize: tint; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -539,7 +544,7 @@ component SideItem inherits Rectangle {
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-export enum Page { home, search, library, settings, grid, details, streams, player }
+export enum Page { home, search, library, settings, grid, downloads, details, streams, player }
 
 export component Sidebar inherits Rectangle {
     in property <Page> active;

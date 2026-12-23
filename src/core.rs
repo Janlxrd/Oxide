@@ -1,4 +1,4 @@
-use crate::{AddonRow, App, Details, Episode, FeedRow, Hero, Menu, MenuItem, Page, Poster, StreamRow, playback};
+use crate::{AddonRow, App, Details, Episode, FeedRow, Hero, Menu, MenuItem, Page, Poster, StreamRow, offline, playback};
 use anyhow::{Result, anyhow};
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
 use nuvio::engine::Engine;
@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU64;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -41,7 +41,7 @@ pub fn post(f: impl FnOnce(&mut Core) + Send + 'static) {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Which {
+pub enum Which {
     Home,
     Search,
     Library,
@@ -77,7 +77,7 @@ impl Target {
     }
 }
 
-enum Slot {
+pub enum Slot {
     Feed(Which, String, usize),
     Grid(u64, usize),
     Episode(u64, usize),
@@ -85,19 +85,25 @@ enum Slot {
     Logo(u64),
     Menu(u64),
     Behind(u64),
+    Download(String),
 }
 
 #[derive(Clone)]
-enum Action {
+pub enum Action {
     Open(Meta),
     Restart(Target),
     Save(Meta),
     MarkTitle(Meta, bool),
     Mark(Rc<Meta>, Vec<Video>, bool),
     Dismiss(String),
+    Play(usize),
+    Download(Stream),
+    PlayDownload(i64),
+    ToggleDownload(i64),
+    DeleteDownload(i64),
 }
 
-type Choice = (&'static str, String, Action);
+pub type Choice = (&'static str, String, Action);
 
 struct Found {
     addon: String,
@@ -112,7 +118,8 @@ pub struct Core {
     pub state: State,
     pub dir: PathBuf,
     pub player: Option<playback::Session>,
-    pub engine: Option<Arc<Engine>>,
+    pub engine: Arc<Mutex<Option<Arc<Engine>>>>,
+    pub offline: offline::Offline,
     pub start_id: Arc<AtomicU64>,
     images: Images,
     account: Option<Arc<Account>>,
@@ -147,11 +154,11 @@ pub struct Core {
     seasons: Vec<i64>,
     episodes: Rc<VecModel<Episode>>,
     pub target: Option<Target>,
-    listed: Option<Target>,
+    pub listed: Option<Target>,
     found: Vec<Option<Found>>,
     failed: usize,
     stream_filter: Option<String>,
-    shown_streams: Vec<Stream>,
+    pub shown_streams: Vec<Stream>,
     waiting_torrent: Option<Stream>,
     grid_metas: Vec<Meta>,
     menu: Vec<Action>,
@@ -224,7 +231,7 @@ fn main_episodes(meta: &Meta) -> Vec<Video> {
     meta.videos.iter().filter(|v| v.season != 0 && released(v)).cloned().collect()
 }
 
-fn picture(p: Pixels) -> Image {
+pub fn picture(p: Pixels) -> Image {
     Image::from_rgba8(SharedPixelBuffer::clone_from_slice(&p.rgba, p.width, p.height))
 }
 
@@ -241,7 +248,7 @@ fn write_cache<T: Serialize>(dir: &Path, key: &str, value: &T) {
     }
 }
 
-fn seen(id: &str, state: &State) -> bool {
+pub fn seen(id: &str, state: &State) -> bool {
     state.watched.contains(id) || state.progress.get(id).is_some_and(Progress::finished)
 }
 
@@ -299,7 +306,8 @@ impl Core {
             state,
             dir,
             player: None,
-            engine: None,
+            engine: Arc::default(),
+            offline: Default::default(),
             start_id: Arc::default(),
             account: None,
             client_id: format!("oxide-{:016x}{:016x}", RandomState::new().hash_one(0), RandomState::new().hash_one(1)),
@@ -354,6 +362,7 @@ impl Core {
     }
 
     pub fn start(&mut self) {
+        self.recover_downloads();
         self.ui.set_version(env!("CARGO_PKG_VERSION").into());
         self.ui.set_can_import(import::nuvio_dir().join("nuvio_addons.properties").exists());
         self.show_settings();
@@ -425,6 +434,9 @@ impl Core {
 
     pub fn back(&mut self) {
         let from = self.ui.get_page();
+        if from == Page::Downloads && self.offline.show.take().is_some() {
+            return self.show_downloads();
+        }
         if from == Page::Player {
             self.stop_playback();
         }
@@ -439,6 +451,9 @@ impl Core {
         if to == Page::Library {
             self.show_library();
         }
+        if to == Page::Downloads {
+            self.show_downloads();
+        }
     }
 
     fn feed(&mut self, which: Which) -> &mut Feed {
@@ -449,11 +464,11 @@ impl Core {
         }
     }
 
-    fn image(&self, url: Option<&String>, size: (u32, u32), slot: Slot) {
+    pub fn image(&self, url: Option<&String>, size: (u32, u32), slot: Slot) {
         self.first_image(url.cloned().into_iter().collect(), size, slot);
     }
 
-    fn first_image(&self, urls: Vec<String>, size: (u32, u32), slot: Slot) {
+    pub fn first_image(&self, urls: Vec<String>, size: (u32, u32), slot: Slot) {
         let images = self.images.clone();
         self.rt.spawn(async move {
             for url in urls.iter().filter(|u| u.starts_with("http")) {
@@ -494,6 +509,7 @@ impl Core {
                 self.ui.set_logo(picture(p));
                 self.ui.set_has_logo(true);
             }
+            Slot::Download(id) => self.place_download(&id, p),
             Slot::Behind(id) if id == self.menu_gen => {
                 self.ui.global::<Menu>().set_behind(picture(p));
                 self.ui.global::<Menu>().set_backdrop(true);
@@ -623,7 +639,7 @@ impl Core {
         }
     }
 
-    fn known_meta(&mut self, kind: &str, id: &str) -> Option<Rc<Meta>> {
+    pub fn known_meta(&mut self, kind: &str, id: &str) -> Option<Rc<Meta>> {
         let key = format!("meta:{kind}:{id}");
         if !self.metas.contains_key(&key) {
             self.metas.insert(key.clone(), Rc::new(read_cache(&self.dir, &key)?));
@@ -1089,7 +1105,7 @@ impl Core {
         }
     }
 
-    fn episode_state(&self, id: &str, v: &Video) -> (bool, f32) {
+    pub fn episode_state(&self, id: &str, v: &Video) -> (bool, f32) {
         let p = self.state.progress.get(&v.id);
         let done = self.state.is_watched(id, v.season, v.episode) || p.is_some_and(Progress::finished);
         (done, p.filter(|p| !p.finished()).map_or(0.0, Progress::fraction))
@@ -1144,7 +1160,7 @@ impl Core {
         self.flush();
     }
 
-    fn open_menu(&mut self, title: &str, subtitle: &str, picture: Vec<String>, wide: bool, choices: Vec<Choice>) {
+    pub fn open_menu(&mut self, title: &str, subtitle: &str, picture: Vec<String>, wide: bool, choices: Vec<Choice>) {
         self.menu_gen = self.next_gen();
         let menu = self.ui.global::<Menu>();
         menu.set_title(title.into());
@@ -1243,11 +1259,13 @@ impl Core {
         match action {
             Action::Open(m) => return self.open(&m.kind, &m.id, &m.name),
             Action::Restart(t) => {
-                let id = t.id().to_string();
-                self.open_streams(t);
-                self.restart = Some(id);
-                return;
+                return self.open_streams(t, true);
             }
+            Action::Play(i) => return self.pick_stream(i),
+            Action::Download(s) => return self.start_download(s),
+            Action::PlayDownload(id) => return self.play_download(id),
+            Action::ToggleDownload(id) => return self.toggle_download(id),
+            Action::DeleteDownload(id) => return self.ask_delete(id),
             Action::Save(m) => {
                 if self.ui.get_page() == Page::Grid
                     && self.grid_source.is_none()
@@ -1322,17 +1340,24 @@ impl Core {
     pub fn play_details(&mut self) {
         let Some(meta) = self.detail.clone() else { return };
         let video = self.next_up();
-        self.open_streams(Target { meta, video });
+        self.open_streams(Target { meta, video }, false);
     }
 
     pub fn play_episode(&mut self, id: &str) {
         let Some(meta) = self.detail.clone() else { return };
         let video = meta.videos.iter().find(|v| v.id == id).cloned();
-        self.open_streams(Target { meta, video });
+        self.open_streams(Target { meta, video }, false);
     }
 
-    pub fn open_streams(&mut self, target: Target) {
-        self.restart = None;
+    pub fn open_streams(&mut self, target: Target, restart: bool) {
+        self.restart = restart.then(|| target.id().to_string());
+        match self.downloaded(&target) {
+            Some(id) => self.play_download(id),
+            None => self.list_streams(target),
+        }
+    }
+
+    fn list_streams(&mut self, target: Target) {
         self.stream_gen = self.next_gen();
         let id = self.stream_gen;
         self.ui.set_streams_title(target.episode().into());
@@ -1366,7 +1391,7 @@ impl Core {
 
     pub fn reload_streams(&mut self) {
         if let Some(t) = self.listed.clone() {
-            self.open_streams(t);
+            self.list_streams(t);
         }
     }
 
@@ -1438,7 +1463,7 @@ impl Core {
                 }
             }
             Source::External(_) => self.toast("This link opens another app and isn't supported"),
-            Source::Unsupported(why) => self.toast(*why),
+            Source::Unsupported(why) => self.toast(why.as_str()),
         }
     }
 
@@ -1453,14 +1478,14 @@ impl Core {
         }
     }
 
-    pub fn subtitle_sources(&self) -> Vec<Manifest> {
-        let Some(t) = &self.target else { return vec![] };
+    pub fn subtitle_sources(&self, t: &Target) -> Vec<Manifest> {
         self.state.manifests().into_iter().filter(|m| m.supports("subtitles", &t.meta.kind, t.id())).collect()
     }
 
-    pub fn load_subtitles(&self, id: u64, own: Vec<Subtitle>) {
+    pub fn load_subtitles(&mut self, id: u64, own: Vec<Subtitle>) {
+        self.set_addon_subtitles(id, own.clone());
         let Some(t) = &self.target else { return };
-        let (client, sources, kind, video) = (self.client.clone(), self.subtitle_sources(), t.meta.kind.clone(), t.id().to_string());
+        let (client, sources, kind, video) = (self.client.clone(), self.subtitle_sources(t), t.meta.kind.clone(), t.id().to_string());
         self.rt.spawn(async move {
             let jobs = sources.iter().map(|m| client.subtitles(m, &kind, &video));
             let mut all = own;
@@ -1754,6 +1779,7 @@ impl Core {
     fn load_profile(&mut self, index: i64) -> bool {
         let from = self.dir.join(format!("profile-{}", self.state.profile));
         let to = self.dir.join(format!("profile-{index}"));
+        self.pause_downloads();
         if let Err(e) = self.state.save(&from) {
             self.toast(format!("Couldn't switch profile: {e}"));
             return false;
@@ -1762,6 +1788,7 @@ impl Core {
         self.state = if index == self.state.profile { State::fresh() } else { State::load(&to) };
         self.state.profile = index;
         self.state.email = email;
+        self.recover_downloads();
         self.home.lines.clear();
         self.metas.clear();
         self.change(|_| {});

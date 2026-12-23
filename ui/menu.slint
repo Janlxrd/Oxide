@@ -23,6 +23,10 @@ component MenuRow inherits Rectangle {
         colorize: tint;
         source: data.icon == "add" ? @image-url("img/add.svg")
             : data.icon == "delete" ? @image-url("img/delete.svg")
+            : data.icon == "play" ? @image-url("img/play.svg")
+            : data.icon == "pause" ? @image-url("img/pause.svg")
+            : data.icon == "download" ? @image-url("img/download.svg")
+            : data.icon == "refresh" ? @image-url("img/refresh.svg")
             : data.icon == "info" ? @image-url("img/info.svg")
             : data.icon == "replay" ? @image-url("img/replay.svg")
             : data.icon == "done-all" ? @image-url("img/done-all.svg")

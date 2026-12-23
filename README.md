@@ -21,14 +21,16 @@ Oxide has fewer features, which is part of the difference.
 - Home with Continue Watching and your addon catalogs, search, details, and library
 - Streams from your Stremio addons, played with mpv
 - Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
+- Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too
 - Right-click menus to add to your library, mark as watched, or start from the beginning
 - Import from the Nuvio app on the same PC
 
 ## What it doesn't do
 
 - Sync covers your library, watched marks and progress. Addon changes stay on your PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it sends anything, but it can't restore that backup for you yet.
-- No Trakt, Simkl, Usenet, watch parties, downloads, or plugins.
-- Direct torrent playback is off until you allow it.
+- No Trakt, Simkl, Usenet, watch parties, or plugins.
+- Torrents are off until you allow them.
+- Downloads run only while Oxide is open, and playlist streams (.m3u8, .mpd) can't be downloaded.
 
 Oxide does not host or provide any content. What you see depends on the addons you add.
 
@@ -40,7 +42,7 @@ If you don't want to install anything, download the zip instead, extract it, and
 
 The app is not signed, so Windows may show a warning the first time.
 
-Settings are stored in `%LOCALAPPDATA%\NuvioRs`. Your login is kept in Windows Credential Manager.
+Settings and downloads are stored in `%LOCALAPPDATA%\NuvioRs`. Your login is kept in Windows Credential Manager.
 
 ## Build
 

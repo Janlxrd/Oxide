@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, StreamRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, StreamRow, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, StreamRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem }
+export { Poster, FeedRow, Episode, StreamRow, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem }
 
 component Big inherits Text {
     color: Theme.text;
@@ -98,6 +98,76 @@ component Panel inherits Rectangle {
     background: #1b1b1b;
     border-radius: 20 * Theme.u;
     VerticalLayout { @children }
+}
+
+component DownloadItem inherits Rectangle {
+    in property <DownloadRow> data;
+    callback clicked;
+    callback button;
+    callback action;
+    property <length> head: data.header != "" ? 46 * Theme.u : 0px;
+    height: head + 108 * Theme.u;
+    function menu() {
+        Menu.x = art.absolute-position.x;
+        Menu.y = art.absolute-position.y;
+        Menu.w = art.width;
+        Menu.h = art.height;
+        Menu.image = data.image;
+        Menu.ready = data.ready;
+        Menu.download(data.id);
+    }
+    if data.header != "" : Text { x: 32 * Theme.u; y: 8 * Theme.u; text: data.header; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+    if data.action != "" : Btn { x: parent.width - self.width - 32 * Theme.u; y: 0; height: 36 * Theme.u; text: data.action; clicked => { root.action(); } }
+    Rectangle {
+        x: 32 * Theme.u;
+        y: head;
+        width: parent.width - 64 * Theme.u;
+        height: 98 * Theme.u;
+        border-radius: 12 * Theme.u;
+        background: a.has-hover || more.has-hover ? #ffffff1f : #ffffff0f;
+        a := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { if data.active { root.menu(); } else { root.clicked(); } }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down && data.button != "open" { root.menu(); }
+            }
+        }
+        art := Rectangle {
+            x: 11 * Theme.u;
+            width: (data.wide ? 135 : 51) * Theme.u;
+            height: 76 * Theme.u;
+            border-radius: 8 * Theme.u;
+            background: Theme.card;
+            clip: true;
+            if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        }
+        VerticalLayout {
+            x: art.x + art.width + 16 * Theme.u;
+            width: parent.width - self.x - 76 * Theme.u;
+            alignment: center;
+            spacing: 4 * Theme.u;
+            Text { text: data.title; color: Theme.text; font-size: 15.5 * Theme.u; font-weight: 600; overflow: elide; }
+            if data.subtitle != "" : Note { text: data.subtitle; wrap: no-wrap; overflow: elide; }
+            if data.note != "" : Note { text: data.note; color: data.failed ? #e36a8a : Theme.dim; wrap: no-wrap; overflow: elide; }
+            if data.active && !data.failed : Rectangle {
+                height: 4 * Theme.u;
+                border-radius: 2 * Theme.u;
+                background: #ffffff1f;
+                Rectangle { x: 0; width: parent.width * data.progress; border-radius: 2 * Theme.u; background: Theme.accent; }
+            }
+        }
+        more := Round {
+            x: parent.width - 60 * Theme.u;
+            size: 44 * Theme.u;
+            icon-size: 20 * Theme.u;
+            icon: data.button == "pause" ? @image-url("img/pause.svg")
+                : data.button == "resume" ? @image-url("img/download.svg")
+                : data.button == "retry" ? @image-url("img/refresh.svg")
+                : data.button == "open" ? @image-url("img/right.svg")
+                : @image-url("img/more.svg");
+            clicked => { if data.button == "more" { root.menu(); } else { root.button(); } }
+        }
+    }
 }
 
 component Setting inherits Rectangle {
@@ -227,6 +297,12 @@ export component App inherits Window {
     in property <int> sub-size;
     in property <bool> ask-torrents;
     in property <string> version;
+    in property <[DownloadRow]> downloads;
+    in property <string> downloads-title;
+    in property <string> downloads-note;
+    in property <bool> downloads-lit;
+    in property <string> delete-title;
+    in property <string> delete-note;
     in-out property <int> category;
 
     in property <string> player-title;
@@ -268,6 +344,12 @@ export component App inherits Window {
     callback play-episode(string);
     callback pick-stream(int);
     callback pick-addon(int);
+    callback open-downloads();
+    callback open-folder();
+    callback pick-download(string);
+    callback download-button(string);
+    callback download-action();
+    callback answer-delete(bool);
     callback reload-streams;
     callback import-nuvio;
     callback sign-in(string, string);
@@ -308,7 +390,7 @@ export component App inherits Window {
     changed wh => { Theme.h = wh; }
     init => { Theme.w = self.width; Theme.h = self.height; }
 
-    property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid;
+    property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid || page == Page.downloads;
     property <length> side: 68 * Theme.u;
 
     Timer { interval: 10s; running: page == Page.home && hero-count > 1; triggered => { root.hero-pick(mod(hero-index + 1, hero-count)); } }
@@ -399,6 +481,7 @@ export component App inherits Window {
             Big { x: 32 * Theme.u; y: 34 * Theme.u; text: "Library"; }
             Dropdown { x: 32 * Theme.u; y: 90 * Theme.u; options: ["Recently Added", "Title A-Z", "Newest Release", "Top Rated"]; current: library-sort; picked(i) => { root.sort-library(i); } }
             if library.length == 0 : Note { x: 32 * Theme.u; y: 146 * Theme.u; font-size: 15 * Theme.u; text: "Nothing saved yet. Press + on a movie or show to add it here."; }
+            Round { x: parent.width - 80 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/download.svg"); tint: downloads-lit ? Theme.bright : Theme.text; clicked => { root.open-downloads(); } }
             Feed { y: 136 * Theme.u; height: parent.height - self.y; rows: library; open(p) => { root.open(p); } more(i) => { root.library-more(i); } }
         }
 
@@ -406,6 +489,24 @@ export component App inherits Window {
             Round { x: 28 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); clicked => { root.back(); } }
             Big { x: 92 * Theme.u; y: 34 * Theme.u; width: parent.width - 120 * Theme.u; text: grid-title; }
             Grid { y: 100 * Theme.u; height: parent.height - self.y; items: grid; more: grid-more; open(p) => { root.open(p); } load-more => { root.grid-load(); } }
+        }
+
+        if page == Page.downloads : Rectangle {
+            Round { x: 28 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); clicked => { root.back(); } }
+            Big { x: 92 * Theme.u; y: 34 * Theme.u; width: parent.width - 190 * Theme.u; text: downloads-title; }
+            Round { x: parent.width - 80 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/folder.svg"); clicked => { root.open-folder(); } }
+            if downloads-note != "" : Note { x: 32 * Theme.u; y: 92 * Theme.u; font-size: 15 * Theme.u; text: downloads-note; }
+            ListView {
+                y: (downloads-note != "" ? 124 : 96) * Theme.u;
+                height: parent.height - self.y;
+                for d in downloads : DownloadItem {
+                    width: parent.visible-width;
+                    data: d;
+                    clicked => { root.pick-download(d.id); }
+                    button => { root.download-button(d.id); }
+                    action => { root.download-action(); }
+                }
+            }
         }
 
         if page == Page.settings : HorizontalLayout {
@@ -678,7 +779,16 @@ export component App inherits Window {
                                 }
                             }
                         }
-                        sa := TouchArea { mouse-cursor: pointer; clicked => { root.pick-stream(s.index); } }
+                        sa := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.pick-stream(s.index); }
+                            pointer-event(e) => {
+                                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                    Menu.w = 0;
+                                    Menu.stream(s.index);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -837,6 +947,28 @@ export component App inherits Window {
                     spacing: 10 * Theme.u;
                     Btn { text: "Cancel"; clicked => { root.answer-torrents(false); } }
                     Btn { text: "Allow torrents"; primary: true; clicked => { root.answer-torrents(true); } }
+                }
+            }
+        }
+    }
+
+    if delete-title != "" : TouchArea {
+        Rectangle { background: #000000b0; }
+        Rectangle {
+            width: 480 * Theme.u;
+            height: gone.preferred-height;
+            border-radius: 28 * Theme.u;
+            background: #1b1b1b;
+            gone := VerticalLayout {
+                padding: 26 * Theme.u;
+                spacing: 14 * Theme.u;
+                Text { text: delete-title; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; wrap: word-wrap; }
+                Note { text: delete-note; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10 * Theme.u;
+                    Btn { text: "Cancel"; clicked => { root.answer-delete(false); } }
+                    Btn { text: "Delete"; primary: true; clicked => { root.answer-delete(true); } }
                 }
             }
         }

@@ -1,3 +1,4 @@
+use crate::downloads::Download;
 use crate::addon::{Manifest, Meta, Video};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -109,6 +110,7 @@ pub struct State {
     pub outbox: Vec<Change>,
     pub server_progress: HashSet<String>,
     pub server_watched: HashSet<String>,
+    pub downloads: Vec<Download>,
 }
 
 pub fn watched_key(id: &str, season: Option<i64>, episode: Option<i64>) -> String {

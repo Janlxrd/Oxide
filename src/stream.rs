@@ -1,21 +1,22 @@
 use crate::json::{int, list, text, texts};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
     Direct(String),
     Torrent { hash: String, file_idx: Option<i64>, trackers: Vec<String> },
     External(String),
-    Unsupported(&'static str),
+    Unsupported(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Subtitle {
     pub url: String,
     pub lang: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stream {
     pub addon: String,
     pub name: String,
@@ -48,7 +49,7 @@ impl Stream {
         } else if let Some(url) = text(v, "externalUrl") {
             Source::External(url)
         } else if text(v, "nzbUrl").is_some() {
-            Source::Unsupported("Usenet streams aren't supported yet")
+            Source::Unsupported("Usenet streams aren't supported yet".into())
         } else {
             return None;
         };
