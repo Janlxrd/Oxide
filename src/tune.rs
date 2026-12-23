@@ -52,24 +52,32 @@ pub struct Part {
     pub label: &'static str,
 }
 
-pub fn chapter_parts(chapters: &[(f64, String)]) -> Vec<Part> {
-    chapters.windows(2).filter_map(|c| Some(Part { from: c[0].0, to: c[1].0, label: part_to_skip(&c[0].1)? })).collect()
+fn chapter_parts(chapters: &[(f64, String)], duration: f64) -> Vec<Part> {
+    let ends = chapters.iter().skip(1).map(|c| c.0).chain([duration]);
+    chapters.iter().zip(ends).filter_map(|(c, to)| Some(Part { from: c.0, to, label: part_to_skip(&c.1)? })).collect()
 }
 
 pub fn known_parts(v: &Value) -> Vec<Part> {
-    [("recap", "Skip recap"), ("intro", "Skip intro"), ("outro", "Skip credits")]
+    [("recap", "Skip recap"), ("intro", "Skip intro"), ("outro", "Skip outro")]
         .into_iter()
         .filter_map(|(key, label)| Some(Part { from: v[key]["start_sec"].as_f64()?, to: v[key]["end_sec"].as_f64()?, label }))
         .filter(|p| p.from >= 0.0 && p.to > p.from)
         .collect()
 }
 
-pub fn part_at(chapters: &[(f64, String)], known: &[Part], at: f64) -> Option<Part> {
-    let mut all = chapter_parts(chapters);
-    if all.is_empty() {
-        all = known.to_vec();
-    }
-    all.into_iter().find(|p| at >= p.from && at < p.to - 1.0)
+pub fn parts(chapters: &[(f64, String)], known: &[Part], duration: f64) -> Vec<Part> {
+    let named = chapter_parts(chapters, duration);
+    if named.is_empty() { known.to_vec() } else { named }
+}
+
+pub fn part_at(parts: &[Part], at: f64) -> Option<Part> {
+    parts.iter().find(|p| at >= p.from && at < p.to - 1.0).cloned()
+}
+
+pub fn next_card_from(parts: &[Part], duration: f64) -> f64 {
+    let late = duration * 0.99;
+    let credits = parts.iter().filter(|p| p.label == "Skip outro" && p.from > duration / 2.0 && p.from < duration);
+    credits.last().filter(|p| p.to >= late).map_or(late, |p| p.from.min(late))
 }
 
 fn part_to_skip(chapter: &str) -> Option<&'static str> {
@@ -81,7 +89,7 @@ fn part_to_skip(chapter: &str) -> Option<&'static str> {
     } else if has(&["intro", "opening", "op"]) {
         Some("Skip intro")
     } else if has(&["credits", "ending", "outro", "ed"]) {
-        Some("Skip credits")
+        Some("Skip outro")
     } else {
         None
     }
@@ -107,18 +115,29 @@ mod tests {
         let known = known_parts(&v);
         assert_eq!(known, [Part { from: 314.5, to: 331.0, label: "Skip intro" }]);
         let named = [(0.0, "Recap".to_string()), (30.0, "Part 1".to_string()), (90.0, "Credits".to_string())];
-        assert_eq!(part_at(&[], &known, 320.0).unwrap().to, 331.0);
-        assert_eq!(part_at(&[], &known, 330.5), None);
-        assert_eq!(part_at(&named, &known, 10.0).unwrap().to, 30.0);
-        assert_eq!(part_at(&named, &known, 320.0), None);
-        assert_eq!(part_at(&named[1..2], &known, 320.0).unwrap().label, "Skip intro");
+        let at = |chapters: &[(f64, String)], at: f64| part_at(&parts(chapters, &known, 100.0), at);
+        assert_eq!(at(&[], 320.0).unwrap().to, 331.0);
+        assert_eq!(at(&[], 330.5), None);
+        assert_eq!(at(&named, 10.0).unwrap().to, 30.0);
+        assert_eq!(at(&named, 92.0).unwrap().to, 100.0);
+        assert_eq!(at(&named, 320.0), None);
+        assert_eq!(at(&named[1..2], 320.0).unwrap().label, "Skip intro");
+    }
+
+    #[test]
+    fn offers_the_next_episode_at_the_credits() {
+        let credits = |from, to| [Part { from, to, label: "Skip outro" }];
+        assert_eq!(next_card_from(&[], 1000.0), 990.0);
+        assert_eq!(next_card_from(&credits(900.0, 1005.0), 1000.0), 900.0);
+        assert_eq!(next_card_from(&credits(900.0, 950.0), 1000.0), 990.0);
+        assert_eq!(next_card_from(&credits(10.0, 1000.0), 1000.0), 990.0);
     }
 
     #[test]
     fn knows_which_chapters_to_skip() {
         assert_eq!(part_to_skip("Opening"), Some("Skip intro"));
         assert_eq!(part_to_skip("Intro - Part 1"), Some("Skip intro"));
-        assert_eq!(part_to_skip("End Credits"), Some("Skip credits"));
+        assert_eq!(part_to_skip("End Credits"), Some("Skip outro"));
         assert_eq!(part_to_skip("Recap"), Some("Skip recap"));
         assert_eq!(part_to_skip("Chapter 3"), None);
         assert_eq!(part_to_skip("The Introduction"), None);

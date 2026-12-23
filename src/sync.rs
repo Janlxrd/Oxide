@@ -1,7 +1,7 @@
 use crate::json::{flag, int, list, text};
 use crate::store::{Change, Entry, Progress, watched_key};
 use crate::addon::{Meta, normalize_url};
-use crate::collections::Collection;
+use crate::collections;
 use anyhow::{Result, anyhow, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ pub struct Pulled {
     pub library: Vec<Meta>,
     pub progress: Vec<Progress>,
     pub watched: Vec<String>,
-    pub collections: Option<Vec<Collection>>,
+    pub collections: Option<Vec<Value>>,
     pub rows: Vec<(String, bool, String)>,
     pub show_type: Option<bool>,
     pub tmdb_key: Option<String>,
@@ -271,7 +271,7 @@ impl Account {
                 })
                 .collect(),
             watched: watched.iter().filter_map(|w| Some(watched_key(&text(w, "content_id")?, int(w, "season"), int(w, "episode")))).collect(),
-            collections: collections.ok().map(|c| c.first().and_then(|c| c.get("collections_json")).map(crate::collections::parse).unwrap_or_default()),
+            collections: collections.ok().map(|c| c.first().map(|c| list(c, "collections_json").to_vec()).unwrap_or_default()),
             rows: home_rows(&home),
             show_type: home.get("show_catalog_type").and_then(Value::as_bool),
             tmdb_key: keys.ok().and_then(|k| k.iter().find(|k| text(k, "provider").is_some_and(|p| p.eq_ignore_ascii_case("tmdb"))).and_then(|k| text(k.get("credential_json")?, "api_key"))),
@@ -301,7 +301,11 @@ impl Account {
 
     async fn raw_collections(&self, profile: i64) -> Result<Vec<Value>> {
         let rows = self.pull_rpc("collections", json!({"p_profile_id": profile})).await?;
-        Ok(rows.first().map(|c| list(c, "collections_json").to_vec()).unwrap_or_default())
+        match rows.first().map(|c| &c["collections_json"]) {
+            None | Some(Value::Null) => Ok(vec![]),
+            Some(Value::Array(all)) => Ok(all.clone()),
+            _ => bail!("Nuvio's collections couldn't be read"),
+        }
     }
 
     async fn send(&self, profile: i64, client: &str, name: &str, field: &str, rows: &[Value]) -> Result<()> {
@@ -397,7 +401,7 @@ impl Account {
                     "content_id": id, "content_type": kind, "title": title, "season": season, "episode": episode, "watched_at": at,
                 })),
                 Change::Unwatched { id, season, episode } => (5, json!({"content_id": id, "season": season, "episode": episode})),
-                Change::Addon { .. } | Change::DropAddon { .. } => continue,
+                Change::Addon { .. } | Change::DropAddon { .. } | Change::Collection { .. } | Change::DropCollection { .. } | Change::CollectionOrder { .. } => continue,
             };
             groups[group].2.push(row);
         }
@@ -411,6 +415,13 @@ impl Account {
             let merged = merge_addons(rows.clone(), changes);
             if merged != rows {
                 self.send_addons(profile, client, &merged).await?;
+            }
+        }
+        if changes.iter().any(Change::is_collection) {
+            let rows = self.raw_collections(profile).await?;
+            let changed = collections::change(rows.clone(), changes);
+            if changed != rows {
+                self.send(profile, client, "sync_push_collections", "p_collections_json", &changed).await?;
             }
         }
         Ok(())

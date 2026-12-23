@@ -218,6 +218,23 @@ async fn an_unreadable_addon_list_is_never_replaced() {
 }
 
 #[tokio::test]
+async fn collection_edits_keep_the_rest_of_the_list() {
+    let (acc, log) = addon_server(json!({"collections": [{"id": "a", "future": {"x": 1}}, {"id": "b", "title": "old"}]})).await;
+    let edit = Change::Collection { id: "b".into(), value: json!({"id": "b", "title": "new"}) };
+    acc.push(1, "me", &[edit]).await.unwrap();
+    let got = sent(&log);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "sync_push_collections");
+    assert_eq!(got[0].1["p_collections_json"], json!([{"id": "a", "future": {"x": 1}}, {"id": "b", "title": "new"}]));
+
+    for bad in [json!("broken"), json!("text")] {
+        let (acc, log) = addon_server(json!({"collections": bad})).await;
+        assert!(acc.push(1, "me", &[Change::DropCollection { id: "b".into() }]).await.is_err());
+        assert!(sent(&log).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn restore_only_puts_back_what_is_missing() {
     let now = json!({
         "addons": [{"url": "https://a", "name": "A", "enabled": true}],

@@ -118,7 +118,7 @@ pub fn read(dir: &Path, profile: i64) -> Result<Pulled> {
     let mut rows: Vec<_> = list(&settings, "items").iter().filter_map(|r| Some((int(r, "order").unwrap_or(0), text(r, "key")?, flag(r, "enabled"), text(r, "customTitle").unwrap_or_default()))).collect();
     rows.sort_by_key(|r| r.0);
     let rows = rows.into_iter().map(|(_, key, on, title)| (key, on, title)).collect();
-    let collections = Some(json("nuvio_collections", "collections")?).filter(Value::is_array).map(|c| crate::collections::parse(&c));
+    let collections = Some(json("nuvio_collections", "collections")?).and_then(|c| c.as_array().cloned());
     Ok(Pulled { addons, library, progress, watched, collections, rows, ..Pulled::default() })
 }
 

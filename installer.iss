@@ -42,3 +42,10 @@ Name: "{autodesktop}\Oxide"; Filename: "{app}\Oxide.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Oxide.exe"; Description: "{cm:LaunchProgram,Oxide}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Oxide.exe"; Flags: nowait skipifnotsilent; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

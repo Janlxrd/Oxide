@@ -1,5 +1,5 @@
-use crate::core::{Core, Target, now_ms, post};
-use crate::{App, Page, TrackRow, TuneRow};
+use crate::core::{Core, Slot, Target, now_ms, post, season_name, seasons_of};
+use crate::{App, Episode, Page, TrackRow, TuneRow};
 use anyhow::{Result, anyhow};
 use nuvio::engine::Engine;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
@@ -45,6 +45,10 @@ pub struct Session {
     chapter: Option<usize>,
     parts: Vec<Part>,
     skip: Option<Part>,
+    skipped: Vec<f64>,
+    card: u64,
+    ready: Option<Stream>,
+    card_closed: bool,
     listening: Arc<AtomicBool>,
     id: u64,
     saved_at: i64,
@@ -174,7 +178,7 @@ impl Core {
             let mpv = Mpv::open(&dll)?;
             let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
             MPV.set(Some(mpv));
-            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
+            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, skipped: vec![], card: 0, ready: None, card_closed: false, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
         }
         Ok(self.player.as_mut().unwrap())
     }
@@ -200,6 +204,10 @@ impl Core {
                 s.picked_subtitle = None;
                 s.parts.clear();
                 s.skip = None;
+                s.skipped.clear();
+                s.card = 0;
+                s.ready = None;
+                s.card_closed = false;
                 s.ended = false;
             }
             Err(e) => return self.toast(e.to_string()),
@@ -226,6 +234,8 @@ impl Core {
         self.shift_audio(0.0);
         self.show_chapter(None);
         self.ui.set_skip_part("".into());
+        self.ui.set_next_card(false);
+        self.ui.set_has_episodes(target.video.is_some());
         self.find_parts(id, &target);
         self.load_subtitles(id, stream.subtitles.clone());
         match stream.source.clone() {
@@ -334,7 +344,8 @@ impl Core {
         if at != chapter || before.chapters != now.chapters {
             self.show_chapter(at);
         }
-        self.show_skip(now.position);
+        self.show_skip(now.position, now.duration);
+        self.show_card(now.position, now.duration);
         if before.tracks != now.tracks {
             let rows = |kind: &str| ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == kind && !t.external).map(|t| TrackRow { id: t.id as i32, label: t.label.as_str().into(), selected: t.selected }).collect::<Vec<_>>()));
             self.ui.set_audio(rows("audio"));
@@ -356,8 +367,11 @@ impl Core {
         let first_end = self.player.as_mut().is_some_and(|s| now.ended && !std::mem::replace(&mut s.ended, now.ended));
         if first_end {
             self.record_progress();
-            if self.state.autoplay_next && self.following().is_some() {
-                self.next_episode();
+            let closed = self.player.as_ref().is_some_and(|s| s.card_closed);
+            if self.tired() {
+                self.back();
+            } else if self.state.autoplay_next && !closed && self.following().is_some() {
+                self.next_episode(true);
             }
         }
     }
@@ -436,51 +450,187 @@ impl Core {
         self.ui.set_player_synopsis(text.unwrap_or_default().trim().into());
     }
 
-    pub fn next_episode(&mut self) {
-        let (Some(next), Some(previous)) = (self.following(), self.player.as_ref().and_then(|s| s.stream.clone())) else { return };
+    pub fn next_episode(&mut self, alone: bool) {
+        self.in_a_row = if alone { self.in_a_row + 1 } else { 0 };
+        let ready = self.player.as_mut().and_then(|s| s.ready.take());
+        if let Some(next) = self.following() {
+            self.switch_to(next, ready);
+        }
+    }
+
+    pub fn switch_episode(&mut self, id: &str) {
+        self.in_a_row = 0;
+        let Some(t) = self.target.clone().filter(|t| t.id() != id) else { return self.ui.set_panel(0) };
+        if let Some(v) = t.meta.videos.iter().find(|v| v.id == id).cloned() {
+            self.switch_to(Target { meta: t.meta, video: Some(v) }, None);
+        }
+    }
+
+    pub fn show_player_episodes(&mut self) {
+        let Some(t) = self.target.clone() else { return };
+        let Some(now) = &t.video else { return };
+        let seasons = seasons_of(&t.meta);
+        self.ui.set_player_seasons(ModelRc::new(VecModel::from(seasons.iter().map(|s| season_name(*s).into()).collect::<Vec<slint::SharedString>>())));
+        self.ui.set_playing_episode(now.id.as_str().into());
+        self.pick_player_season(seasons.iter().position(|s| *s == now.season).unwrap_or(0));
+    }
+
+    pub fn pick_player_season(&mut self, i: usize) {
+        let Some(t) = self.target.clone() else { return };
+        let Some(season) = seasons_of(&t.meta).get(i).copied() else { return };
+        let videos: Vec<_> = t.meta.videos.iter().filter(|v| v.season == season).collect();
+        self.player_gen = self.next_gen();
+        self.player_episodes.set_vec(self.episode_rows(&videos, &t.meta));
+        self.ui.set_player_season(i as i32);
+        self.ui.set_player_episode_start(videos.iter().position(|v| v.id == t.id()).unwrap_or(0) as i32);
+        for (n, v) in videos.iter().enumerate().take(80) {
+            self.first_image([&v.thumbnail, &t.meta.background].into_iter().flatten().cloned().collect(), (300, 170), Slot::PlayerEpisode(self.player_gen, n));
+        }
+    }
+
+    fn tired(&self) -> bool {
+        self.state.ask_watching && self.state.autoplay_next && self.in_a_row >= 3
+    }
+
+    pub fn close_next(&mut self) {
+        if let Some(s) = self.player.as_mut() {
+            s.card = 0;
+            s.card_closed = true;
+        }
+        self.in_a_row = 0;
+        self.ui.set_next_card(false);
+    }
+
+    fn show_card(&mut self, at: f64, duration: f64) {
+        let (more, tired) = (self.ui.get_has_next(), self.tired());
+        let Some(s) = self.player.as_mut() else { return };
+        let from = tune::next_card_from(&tune::parts(&s.snapshot.chapters, &s.parts, duration), duration);
+        if at < from {
+            s.card_closed = false;
+        }
+        if !more || duration < 60.0 || at < from || s.card_closed {
+            if s.card != 0 {
+                s.card = 0;
+                self.ui.set_next_card(false);
+            }
+            return;
+        }
+        if s.card != 0 {
+            return;
+        }
+        let (id, previous) = (s.id, s.stream.clone());
+        let Some(next) = self.following() else { return };
+        let card = self.next_gen();
+        self.player.as_mut().unwrap().card = card;
+        self.ui.set_next_up(Episode { title: next.episode().into(), label: if tired { "Are you still watching?" } else { "Next episode" }.into(), ..Default::default() });
+        let video = next.video.as_ref().and_then(|v| v.thumbnail.clone());
+        self.first_image([video, next.meta.background.clone()].into_iter().flatten().collect(), (300, 170), Slot::NextUp(id));
+        self.ui.set_next_note("".into());
+        self.ui.set_asking(tired);
+        self.ui.set_next_card(true);
+        if tired {
+            self.send(Command::Pause(true));
+            self.count_down(card, "Stopping in {}".into(), 60, Core::back);
+            return;
+        }
+        if !self.state.autoplay_next {
+            return;
+        }
+        if self.downloaded(&next).is_some() {
+            self.count_down(card, "Playing in {}s".into(), 3, |c| c.next_episode(true));
+        } else if let Some(previous) = previous {
+            self.ui.set_next_note("Finding source".into());
+            self.find_same(&next, previous, move |c, found| {
+                let Some(s) = c.player.as_mut().filter(|s| s.card == card) else { return };
+                let name = found.as_ref().map(|f| f.name.lines().next().unwrap_or_default().to_string());
+                s.ready = found;
+                match name {
+                    Some(name) => c.count_down(card, format!("Playing via {name} in {{}}s"), 3, |c| c.next_episode(true)),
+                    None => c.ui.set_next_note("Press Play to pick a source".into()),
+                }
+            });
+        }
+    }
+
+    fn count_down(&self, card: u64, text: String, from: u32, then: fn(&mut Core)) {
+        self.rt.spawn(async move {
+            for left in (0..=from).rev() {
+                let text = text.replace("{}", &left.to_string());
+                post(move |c| {
+                    if c.player.as_ref().is_none_or(|s| s.card != card) {
+                        return;
+                    }
+                    if left == 0 {
+                        then(c);
+                    } else {
+                        c.ui.set_next_note(text.into());
+                    }
+                });
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+    }
+
+    fn find_same(&self, next: &Target, previous: Stream, then: impl FnOnce(&mut Core, Option<Stream>) + Send + 'static) {
+        let source = self.state.manifests().into_iter().find(|m| m.name == previous.addon);
+        let (client, kind, id) = (self.client.clone(), next.meta.kind.clone(), next.id().to_string());
+        self.rt.spawn(async move {
+            let streams = match &source {
+                Some(m) => client.streams(m, &kind, &id).await.unwrap_or_default(),
+                None => vec![],
+            };
+            let found = next_match(&streams, &previous).cloned();
+            post(move |c| then(c, found));
+        });
+    }
+
+    fn switch_to(&mut self, next: Target, ready: Option<Stream>) {
+        let Some(previous) = self.player.as_ref().and_then(|s| s.stream.clone()) else { return };
         self.record_progress();
         let id = self.start_id.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(s) = self.player.as_mut() {
             s.id = id;
+            s.card = 0;
+            s.card_closed = true;
             s.snapshot = Snapshot::default();
             s.remote.send(Command::Stop);
         }
+        self.ui.set_next_card(false);
+        self.ui.set_panel(0);
         self.ui.set_player_episode(next.episode().into());
         self.show_synopsis(&next);
         self.ui.set_player_loading(true);
         if let Some(id) = self.downloaded(&next) {
             return self.play_download(id);
         }
-        let source = self.state.manifests().into_iter().find(|m| m.name == previous.addon);
-        let client = self.client.clone();
-        self.rt.spawn(async move {
-            let streams = match &source {
-                Some(m) => client.streams(m, &next.meta.kind, next.id()).await.unwrap_or_default(),
-                None => vec![],
-            };
-            let found = next_match(&streams, &previous).cloned();
-            post(move |c| {
-                if c.start_id.load(Ordering::SeqCst) != id {
-                    return;
+        if let Some(stream) = ready {
+            self.target = Some(next);
+            return self.play(stream);
+        }
+        self.find_same(&next.clone(), previous, move |c, found| {
+            if c.start_id.load(Ordering::SeqCst) != id {
+                return;
+            }
+            match found {
+                Some(s) => {
+                    c.target = Some(next);
+                    c.play(s);
                 }
-                match found {
-                    Some(s) => {
-                        c.target = Some(next);
-                        c.play(s);
-                    }
-                    None => {
+                None => {
+                    c.back();
+                    if c.ui.get_page() == Page::Streams {
                         c.back();
-                        if c.ui.get_page() == Page::Streams {
-                            c.back();
-                        }
-                        c.open_streams(next, false);
                     }
+                    c.open_streams(next, false);
                 }
-            });
+            }
         });
     }
 
     pub fn toggle_pause(&mut self) {
+        if self.ui.get_asking() {
+            self.close_next();
+        }
         self.send(Command::Pause(!self.ui.get_paused()));
     }
 
@@ -555,9 +705,29 @@ impl Core {
         self.ui.set_chapters(ModelRc::new(VecModel::from(rows)));
     }
 
-    fn show_skip(&mut self, at: f64) {
+    pub fn set_auto_skip(&mut self, part: &str, on: bool) {
+        self.change(|s| {
+            s.auto_skip.retain(|p| p != part);
+            if on {
+                s.auto_skip.push(part.into());
+            }
+        });
+    }
+
+    fn show_skip(&mut self, at: f64, duration: f64) {
+        let more = self.ui.get_has_next();
         let Some(s) = self.player.as_mut() else { return };
-        let skip = tune::part_at(&s.snapshot.chapters, &s.parts, at);
+        let skip = tune::part_at(&tune::parts(&s.snapshot.chapters, &s.parts, duration), at);
+        if let Some(p) = &skip {
+            let part = p.label.trim_start_matches("Skip ");
+            let on = self.state.auto_skip.iter().any(|a| a == part) && !s.snapshot.paused && !(more && part == "outro");
+            if on && !s.skipped.contains(&p.from) {
+                s.skipped.push(p.from);
+                s.remote.send(Command::Seek(p.to));
+                let done = format!("{}{} skipped to {}", part[..1].to_uppercase(), &part[1..], time(p.to));
+                return self.toast(done);
+            }
+        }
         if skip != s.skip {
             self.ui.set_skip_part(skip.as_ref().map_or("", |p| p.label).into());
             s.skip = skip;

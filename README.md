@@ -19,25 +19,27 @@ Oxide has fewer features, which is part of the difference.
 ## What it does
 
 - Home with Continue Watching and your addon catalogs, search, details, and library
-- Your Nuvio collections on Home, in the order you set in Nuvio
+- Your Nuvio collections on Home. You can create, edit, reorder and delete them in Settings
 - Season posters on series pages, with a switch to a plain list
 - A preview card when you rest the mouse on a poster
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
 - A Sources panel in the player to switch streams while you watch
-- Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
+- Resume, audio and subtitle tracks, and subtitle size
+- A next episode card at the credits that starts the same source by itself, and an episodes panel in the player
 - Playback speed, zoom and stretch, audio delay, volume boost and night mode
 - Subtitle color, weight, outline, background and height
-- Chapters, and skip buttons for intros, recaps and credits. The times come from the chapters or from IntroDB
+- Chapters, and skip buttons for intros, recaps and outros, or skip them automatically. The times come from the chapters or from IntroDB
 - Subtitle delay, and automatic sync for addon subtitles. Oxide listens to a few short parts of the video and lines the subtitles up with the speech
 - Usenet streams from addons, with your own providers, a connection limit and read-ahead
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too
 - Right-click menus to add to your library, mark as watched, or start from the beginning
+- An update bar when a new version is out. It downloads, checks and installs the update
 - Import from the Nuvio app on the same PC
 
 ## What it doesn't do
 
-- Sync covers your addons, library, watched marks and progress. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
-- Collections can only be viewed. Create and edit them in Nuvio. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
+- Sync covers your addons, collections, library, watched marks and progress. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
+- Collections can use lists from your addons and from TMDB. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
 - No Trakt, Simkl, watch parties, or plugins.
 - Subtitle sync covers a fixed shift and a different frame rate. It can't fix subtitles made for a different cut.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
@@ -48,7 +50,7 @@ Oxide does not host or provide any content. What you see depends on the addons y
 
 ## Install
 
-Download `Oxide-Setup.exe` from [Releases](https://github.com/Janlxrd/Oxide/releases/latest) and run it. It installs for your Windows account only, so it doesn't need admin rights. To update, run the newer setup file.
+Download `Oxide-Setup.exe` from [Releases](https://github.com/Janlxrd/Oxide/releases/latest) and run it. It installs for your Windows account only, so it doesn't need admin rights. Oxide asks GitHub for a newer version when it starts and shows an Update button. You can also run the newer setup file yourself.
 
 If you don't want to install anything, download the zip instead, extract it, and run `Oxide.exe`. Keep the DLL files next to it.
 

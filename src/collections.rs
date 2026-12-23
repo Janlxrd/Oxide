@@ -1,5 +1,6 @@
 use crate::addon::{Manifest, Catalog, Meta};
 use crate::json::{flag, int, list, text};
+use crate::store::Change;
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,6 +95,70 @@ fn folder(f: &Value) -> Option<Folder> {
         hide_title: flag(f, "hideTitle"),
         sources: sources.iter().filter_map(source).collect(),
     })
+}
+
+pub const TMDB_KINDS: &[(&str, &str)] = &[
+    ("LIST", "TMDB list"),
+    ("COLLECTION", "Film series"),
+    ("COMPANY", "Studio"),
+    ("NETWORK", "TV network"),
+    ("PERSON", "Actor"),
+    ("DIRECTOR", "Director"),
+    ("DISCOVER", "Popular on TMDB"),
+];
+
+pub const SORTS: &[(&str, &str)] = &[("popularity.desc", "Popular"), ("vote_average.desc", "Top rated"), ("vote_count.desc", "Most votes"), ("primary_release_date.desc", "Newest")];
+
+pub const BLANK_FOLDER: &str = r#"{"title": "", "tileShape": "poster", "hideTitle": false, "sources": [], "catalogSources": []}"#;
+
+pub fn new_id() -> String {
+    let mut b = [0u8; 16];
+    let _ = getrandom::fill(&mut b);
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
+}
+
+pub fn new_collection() -> Value {
+    serde_json::json!({"id": new_id(), "title": "", "pinToTop": false, "viewMode": "TABBED_GRID", "showAllTab": true, "folders": []})
+}
+
+pub fn folder_sources(folder: &Value) -> Vec<Value> {
+    let all = list(folder, "sources");
+    if all.is_empty() { list(folder, "catalogSources").to_vec() } else { all.to_vec() }
+}
+
+pub fn set_sources(folder: &mut Value, all: Vec<Value>) {
+    let addon = |s: &&Value| !matches!(text(s, "provider").unwrap_or_default().to_lowercase().as_str(), "tmdb" | "trakt");
+    let plain = |s: &Value| {
+        let keys = ["addonId", "type", "catalogId", "genre"];
+        Value::Object(keys.iter().filter_map(|k| Some((k.to_string(), s.get(*k)?.clone()))).collect())
+    };
+    folder["catalogSources"] = all.iter().filter(addon).map(plain).collect();
+    folder["sources"] = Value::Array(all);
+}
+
+pub fn tmdb_number(link: &str) -> Option<i64> {
+    let link = link.trim();
+    let last = link.split(['?', '#']).next()?.trim_end_matches('/').rsplit('/').find(|p| p.starts_with(|c: char| c.is_ascii_digit()))?;
+    last.split('-').next()?.parse().ok().filter(|n| *n > 0)
+}
+
+pub fn change(mut rows: Vec<Value>, changes: &[Change]) -> Vec<Value> {
+    let is = |row: &Value, id: &str| text(row, "id").as_deref() == Some(id);
+    for change in changes {
+        match change {
+            Change::Collection { id, value } => match rows.iter_mut().find(|r| is(r, id)) {
+                Some(row) => *row = value.clone(),
+                None => rows.push(value.clone()),
+            },
+            Change::DropCollection { id } => rows.retain(|r| !is(r, id)),
+            Change::CollectionOrder { ids } => rows.sort_by_key(|r| ids.iter().position(|id| is(r, id)).unwrap_or(usize::MAX)),
+            _ => {}
+        }
+    }
+    rows
 }
 
 fn source(s: &Value) -> Option<Source> {
@@ -337,6 +402,35 @@ mod tests {
         assert_eq!(names(&metas), ["Directed"]);
         let (_, next) = Tmdb { what: "DISCOVER".into(), ..Default::default() }.read(&json!({"results": [{"id": 1, "title": "A"}], "total_pages": 3}), 2);
         assert_eq!(next, Some(3));
+    }
+
+    #[test]
+    fn edits_keep_everything_else() {
+        let rows = vec![json!({"id": "a", "title": "A", "future": 1}), json!({"id": "b"}), json!({"id": "c"})];
+        let edit = Change::Collection { id: "b".into(), value: json!({"id": "b", "title": "B"}) };
+        let new = Change::Collection { id: "d".into(), value: json!({"id": "d"}) };
+        let order = Change::CollectionOrder { ids: vec!["c".into(), "a".into()] };
+        let got = change(rows.clone(), &[edit, new, Change::DropCollection { id: "gone".into() }, order]);
+        assert_eq!(got, [json!({"id": "c"}), rows[0].clone(), json!({"id": "b", "title": "B"}), json!({"id": "d"})]);
+    }
+
+    #[test]
+    fn writes_sources_both_ways() {
+        let mut f = json!({"id": "f", "catalogSources": [{"addonId": "x", "type": "movie", "catalogId": "top"}]});
+        let mut all = folder_sources(&f);
+        all.push(json!({"provider": "tmdb", "tmdbId": 5}));
+        set_sources(&mut f, all);
+        assert_eq!(f["sources"].as_array().unwrap().len(), 2);
+        assert_eq!(f["catalogSources"], json!([{"addonId": "x", "type": "movie", "catalogId": "top"}]));
+    }
+
+    #[test]
+    fn reads_tmdb_links() {
+        assert_eq!(tmdb_number("https://www.themoviedb.org/list/8504994-best?language=en"), Some(8504994));
+        assert_eq!(tmdb_number("https://www.themoviedb.org/company/420-marvel-studios/movie"), Some(420));
+        assert_eq!(tmdb_number(" 213 "), Some(213));
+        assert_eq!(tmdb_number("marvel"), None);
+        assert_eq!(new_id().len(), 36);
     }
 
     #[test]

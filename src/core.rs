@@ -1,7 +1,9 @@
 use crate::{AddonRow, App, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, StreamRow, Tag, folder, offline, playback};
 use anyhow::{Result, anyhow};
+use crate::editor::Draft;
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
-use nuvio::collections::Collection;
+use nuvio::collections::{self, Collection};
+use nuvio::downloads::size;
 use nuvio::engine::Engine;
 use nuvio::images::{Images, Pixels, blurred, cache_name};
 use nuvio::import;
@@ -9,9 +11,11 @@ use nuvio::seasons::{self, Posters};
 use nuvio::store::{Change, Entry, Progress, State, secret, set_secret};
 use nuvio::stream::{Source, Stream, Subtitle};
 use nuvio::sync::{Account, Profile, Pulled, SignInNeeded, server};
+use nuvio::update::{self, Update};
 use nuvio::usenet::{self, Provider, Usenet};
 use serde::{Serialize, de::DeserializeOwned};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, ToSharedString, VecModel};
+use std::sync::atomic::Ordering::SeqCst;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -101,6 +105,8 @@ pub enum Slot {
     Cover(u64),
     HoverArt(u64),
     HoverLogo(u64),
+    NextUp(u64),
+    PlayerEpisode(u64, usize),
 }
 
 #[derive(Clone)]
@@ -173,6 +179,12 @@ pub struct Core {
     season_posters: Posters,
     season_rows: Rc<VecModel<Season>>,
     episodes: Rc<VecModel<Episode>>,
+    pub player_episodes: Rc<VecModel<Episode>>,
+    pub player_gen: u64,
+    pub in_a_row: u32,
+    update: Option<Update>,
+    setup: Option<PathBuf>,
+    pub draft: Option<Draft>,
     pub target: Option<Target>,
     pub listed: Option<Target>,
     found: Vec<Option<Found>>,
@@ -294,7 +306,17 @@ pub fn seen(id: &str, state: &State) -> bool {
     state.watched.contains(id) || state.progress.get(id).is_some_and(Progress::finished)
 }
 
-fn season_name(season: i64) -> String {
+pub fn seasons_of(meta: &Meta) -> Vec<i64> {
+    let mut all = vec![];
+    for v in &meta.videos {
+        if !all.contains(&v.season) {
+            all.push(v.season);
+        }
+    }
+    all
+}
+
+pub fn season_name(season: i64) -> String {
     if season == 0 { "Specials".into() } else { format!("Season {season}") }
 }
 
@@ -392,6 +414,12 @@ impl Core {
             season_posters: Posters::new(),
             season_rows: Default::default(),
             episodes: Rc::new(VecModel::default()),
+            player_episodes: Rc::new(VecModel::default()),
+            player_gen: 0,
+            in_a_row: 0,
+            update: None,
+            setup: None,
+            draft: None,
             target: None,
             listed: None,
             found: vec![],
@@ -412,6 +440,7 @@ impl Core {
         core.ui.set_grid(ModelRc::from(core.grid.clone()));
         core.ui.set_library(ModelRc::from(core.library.rows.clone()));
         core.ui.set_episodes(ModelRc::from(core.episodes.clone()));
+        core.ui.set_player_episodes(ModelRc::from(core.player_episodes.clone()));
         core.ui.set_seasons(ModelRc::from(core.season_rows.clone()));
         CORE.with(|c| *c.borrow_mut() = Some(core));
         Ok(())
@@ -424,6 +453,7 @@ impl Core {
         self.show_settings();
         self.rebuild_home();
         self.refresh_manifests();
+        self.look_for_update();
         let images = self.images.clone();
         self.rt.spawn_blocking(move || images.trim());
         if self.state.locked {
@@ -435,6 +465,69 @@ impl Core {
         if let Some(token) = secret("refresh_token") {
             self.connect(Some(token), None);
         }
+    }
+
+    fn look_for_update(&self) {
+        let http = self.http.clone();
+        self.rt.spawn(async move {
+            if let Ok(Some(found)) = update::check(&http, env!("CARGO_PKG_VERSION")).await {
+                post(move |c| {
+                    c.ui.set_update_title(format!("v{} · {}", found.version, size(found.size)).into());
+                    c.ui.set_update_note("Update available".into());
+                    c.ui.set_update_notes(found.notes.as_str().into());
+                    c.ui.set_update_button("Update".into());
+                    c.update = Some(found);
+                });
+            }
+        });
+    }
+
+    pub fn update_app(&mut self) {
+        let Some(found) = self.update.clone() else { return };
+        let installed = std::env::current_exe().is_ok_and(|e| e.with_file_name("unins000.exe").is_file());
+        if !installed {
+            let _ = std::process::Command::new("explorer").arg(&found.page).spawn();
+            return;
+        }
+        if let Some(setup) = self.setup.take() {
+            return match std::process::Command::new(setup).args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/RELAUNCH=1"]).spawn() {
+                Ok(_) => {
+                    self.stop_playback();
+                    let _ = slint::quit_event_loop();
+                }
+                Err(e) => self.ui.set_update_note(format!("Couldn't start the installer: {e}").into()),
+            };
+        }
+        self.ui.set_update_button("".into());
+        self.ui.set_update_note("Preparing download".into());
+        let (http, dir) = (self.http.clone(), self.dir.join("update"));
+        self.rt.spawn(async move {
+            let percent = std::sync::atomic::AtomicI32::new(-1);
+            let progress = |f: f32| {
+                let now = (f * 100.0) as i32;
+                if percent.swap(now, SeqCst) != now {
+                    post(move |c| {
+                        c.ui.set_update_note(format!("Downloading {now}%").into());
+                        c.ui.set_update_progress(f);
+                    });
+                }
+            };
+            let got = update::download(&http, &found, &dir, progress).await;
+            post(move |c| {
+                c.ui.set_update_progress(0.0);
+                match got {
+                    Ok(setup) => {
+                        c.setup = Some(setup);
+                        c.ui.set_update_note("Ready to install. Oxide will restart.".into());
+                        c.ui.set_update_button("Install".into());
+                    }
+                    Err(e) => {
+                        c.ui.set_update_note(format!("Download failed: {e}").into());
+                        c.ui.set_update_button("Retry".into());
+                    }
+                }
+            });
+        });
     }
 
     pub fn next_gen(&mut self) -> u64 {
@@ -570,6 +663,11 @@ impl Core {
         }
         let to = self.history.pop().unwrap_or(self.ui.get_section());
         self.ui.set_page(to);
+        if from == Page::Player && to == Page::Streams && self.listed.as_ref().map(Target::id) != self.target.as_ref().map(Target::id) {
+            if let Some(t) = self.target.clone() {
+                self.list_streams(t);
+            }
+        }
         if to == Page::Details {
             self.show_details();
         }
@@ -630,6 +728,19 @@ impl Core {
                     self.episodes.set_row_data(i, row);
                 }
             }
+            Slot::PlayerEpisode(id, i) if id == self.player_gen => {
+                if let Some(mut row) = self.player_episodes.row_data(i) {
+                    row.image = picture(p);
+                    row.ready = true;
+                    self.player_episodes.set_row_data(i, row);
+                }
+            }
+            Slot::NextUp(id) if id == self.start_id.load(SeqCst) => {
+                let mut next = self.ui.get_next_up();
+                next.image = picture(p);
+                next.ready = true;
+                self.ui.set_next_up(next);
+            }
             Slot::Season(id, season) if id == self.detail_gen => {
                 if let Some(i) = self.seasons.iter().position(|s| *s == season)
                     && let Some(mut row) = self.season_rows.row_data(i)
@@ -674,7 +785,7 @@ impl Core {
         }
     }
 
-    fn rebuild_home(&mut self) {
+    pub fn rebuild_home(&mut self) {
         let manifests = self.state.manifests();
         self.ui.set_empty(self.state.addons.is_empty());
         enum Row {
@@ -1234,12 +1345,7 @@ impl Core {
 
     fn prepare_details(&mut self, reset_season: bool, loaded: bool) {
         let Some(meta) = self.detail.clone() else { return };
-        self.seasons = vec![];
-        for v in &meta.videos {
-            if !self.seasons.contains(&v.season) {
-                self.seasons.push(v.season);
-            }
-        }
+        self.seasons = seasons_of(&meta);
         self.show_season_row();
         let season = self.next_up().and_then(|v| self.seasons.iter().position(|s| *s == v.season)).unwrap_or(0);
         let season = if reset_season { season } else { (self.ui.get_season() as usize).min(self.seasons.len().saturating_sub(1)) };
@@ -1343,8 +1449,8 @@ impl Core {
         self.ui.set_episode_start(next as i32);
     }
 
-    fn detail_gen_images(&mut self, videos: &[&Video], meta: &Meta) {
-        let rows: Vec<Episode> = videos
+    pub fn episode_rows(&self, videos: &[&Video], meta: &Meta) -> Vec<Episode> {
+        videos
             .iter()
             .map(|v| {
                 let (watched, progress) = self.episode_state(&meta.id, v);
@@ -1352,8 +1458,11 @@ impl Core {
                 let date = if released(v) { day } else { format!("Airs {day}") };
                 Episode { id: v.id.as_str().into(), label: format!("S{} E{}", v.season, v.episode).into(), title: v.title.as_str().into(), overview: v.overview.clone().unwrap_or_default().into(), date: date.into(), watched, progress, ..Default::default() }
             })
-            .collect();
-        self.episodes.set_vec(rows);
+            .collect()
+    }
+
+    fn detail_gen_images(&mut self, videos: &[&Video], meta: &Meta) {
+        self.episodes.set_vec(self.episode_rows(videos, meta));
         for (i, v) in videos.iter().enumerate().take(80) {
             self.first_image([&v.thumbnail, &meta.background].into_iter().flatten().cloned().collect(), (500, 300), Slot::Episode(self.detail_gen, i));
         }
@@ -1618,6 +1727,7 @@ impl Core {
     }
 
     pub fn open_streams(&mut self, target: Target, restart: bool) {
+        self.in_a_row = 0;
         self.restart = restart.then(|| target.id().to_string());
         match self.downloaded(&target) {
             Some(id) => self.play_download(id),
@@ -1787,6 +1897,11 @@ impl Core {
         self.ui.set_autoplay(s.autoplay_next);
         self.ui.set_sync_subs(!s.no_sub_sync);
         self.ui.set_look_up_parts(!s.no_skip_lookup);
+        let skips = |part: &str| s.auto_skip.iter().any(|p| p == part);
+        self.ui.set_skip_intros(skips("intro"));
+        self.ui.set_skip_recaps(skips("recap"));
+        self.ui.set_skip_outros(skips("outro"));
+        self.ui.set_ask_watching(s.ask_watching);
         self.ui.global::<Hover>().set_enabled(!s.no_hover);
         self.ui.set_torrents(s.allow_torrents);
         self.ui.set_audio_lang(s.audio_lang.as_str().into());
@@ -1928,7 +2043,9 @@ impl Core {
             self.state.rows = data.rows;
         }
         if let Some(collections) = data.collections {
-            self.state.collections = collections;
+            self.state.collection_rows = collections::change(collections, &self.state.outbox);
+            self.state.collections = collections::parse(&serde_json::json!(self.state.collection_rows));
+            self.show_collections();
         }
         if let Some(show) = data.show_type {
             self.state.hide_type = !show;
@@ -2115,6 +2232,7 @@ impl Core {
         let email = self.state.email.clone();
         self.state = if index == self.state.profile { State::fresh() } else { State::load(&to) };
         self.state.profile = index;
+        self.draft = None;
         self.state.email = email;
         self.recover_downloads();
         self.home.lines.clear();
@@ -2136,7 +2254,7 @@ impl Core {
         self.flushing = true;
         self.flushed_at = now_ms();
         let (changes, client) = (self.state.outbox.clone(), self.client_id.clone());
-        let folder = (!self.state.full_backup && changes.iter().any(Change::is_addon)).then(|| self.dir.join("backups"));
+        let folder = (!self.state.full_backup && changes.iter().any(|c| c.is_addon() || c.is_collection())).then(|| self.dir.join("backups"));
         self.rt.spawn(async move {
             let got = async {
                 if let Some(folder) = &folder {

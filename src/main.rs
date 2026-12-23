@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 mod core;
+mod editor;
 mod folder;
 mod offline;
 mod playback;
@@ -95,6 +96,8 @@ fn wire(ui: &App) {
     });
     ui.on_remove_provider(|i| with(|c| c.remove_provider(i as usize)));
     ui.on_toggle_provider(|i| with(|c| c.change(|s| s.usenet.providers[i as usize].enabled ^= true)));
+    ui.on_set_auto_skip(|part, on| with(|c| c.set_auto_skip(&part, on)));
+    ui.on_set_ask_watching(|v| with(|c| c.change(|s| s.ask_watching = v)));
     ui.on_set_look_up_parts(|v| with(|c| c.change(|s| s.no_skip_lookup = !v)));
     ui.on_set_sync_subs(|v| with(|c| c.change(|s| s.no_sub_sync = !v)));
     ui.on_set_autoplay(|v| with(|c| c.change(|s| s.autoplay_next = v)));
@@ -117,7 +120,13 @@ fn wire(ui: &App) {
     ui.on_flip_clock(|| with(|c| c.flip_clock()));
     ui.on_sync_to_audio(|| with(|c| c.sync_subtitles(true)));
     ui.on_controls_moved(|| with(|c| c.place_subtitles()));
-    ui.on_next_episode(|| with(Core::next_episode));
+    editor::connect(&ui);
+    ui.on_next_episode(|| with(|c| c.next_episode(false)));
+    ui.on_close_next(|| with(Core::close_next));
+    ui.on_show_episodes(|| with(Core::show_player_episodes));
+    ui.on_pick_player_season(|i| with(|c| c.pick_player_season(i as usize)));
+    ui.on_switch_episode(|id| with(|c| c.switch_episode(&id)));
+    ui.on_update_app(|| with(Core::update_app));
     let menu = ui.global::<Menu>();
     menu.on_poster(|p| with(|c| c.poster_menu(p)));
     menu.on_resume(|p| with(|c| c.continue_menu(p)));

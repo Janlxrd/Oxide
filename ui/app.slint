@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
+export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
 
 component Big inherits Text {
     color: Theme.text;
@@ -91,6 +91,93 @@ component Category inherits Rectangle {
         Icon { source: root.icon; size: 20 * Theme.u; colorize: active ? Theme.bright : Theme.dim; }
     }
     Text { x: 56 * Theme.u; text: root.text; color: active ? Theme.text : Theme.dim; font-size: 15.5 * Theme.u; font-weight: 600; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component EditRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <string> value;
+    callback edited(string);
+    padding-left: 20 * Theme.u;
+    padding-right: 20 * Theme.u;
+    padding-top: 8 * Theme.u;
+    padding-bottom: 8 * Theme.u;
+    spacing: 16 * Theme.u;
+    Text { width: 170 * Theme.u; text: label; color: Theme.text; font-size: 15.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
+    Field { placeholder: root.placeholder; text: value; edited(t) => { root.edited(t); } }
+}
+
+component EpisodeItem inherits Rectangle {
+    in property <Episode> data;
+    in property <bool> playing;
+    callback clicked;
+    height: 110 * Theme.u;
+    border-radius: 16 * Theme.u;
+    border-width: playing ? 2px : 0px;
+    border-color: Theme.accent;
+    background: a.has-hover ? #2a2a2a : #1f1f1f;
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Rectangle {
+        x: 10 * Theme.u;
+        width: 130 * Theme.u;
+        height: 90 * Theme.u;
+        border-radius: 12 * Theme.u;
+        clip: true;
+        background: Theme.raised;
+        if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        Rectangle {
+            x: 8 * Theme.u;
+            y: parent.height - self.height - 8 * Theme.u;
+            width: code.preferred-width + 14 * Theme.u;
+            height: 22 * Theme.u;
+            border-radius: 6 * Theme.u;
+            background: #000000bf;
+            code := Text { text: data.label; color: Theme.text; font-size: 12 * Theme.u; font-weight: 600; }
+        }
+        if data.progress > 0 : Rectangle { y: parent.height - 4 * Theme.u; height: 4 * Theme.u; background: #ffffff1f; Rectangle { x: 0; width: parent.width * data.progress; background: Theme.accent; } }
+        if data.watched : Rectangle {
+            x: parent.width - 28 * Theme.u;
+            y: 8 * Theme.u;
+            width: 20 * Theme.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: Theme.accent;
+            Icon { source: @image-url("img/check.svg"); size: 13 * Theme.u; }
+        }
+    }
+    VerticalLayout {
+        x: 154 * Theme.u;
+        y: 12 * Theme.u;
+        width: parent.width - self.x - 14 * Theme.u;
+        alignment: start;
+        spacing: 4 * Theme.u;
+        Text { text: data.title; color: Theme.text; font-size: 15 * Theme.u; font-weight: 700; overflow: elide; }
+        if data.date != "" : Text { text: data.date; color: Theme.dim; font-size: 12.5 * Theme.u; overflow: elide; }
+        if data.overview != "" : Text { height: 36 * Theme.u; text: data.overview; color: #c9ccd0; font-size: 12.5 * Theme.u; wrap: word-wrap; overflow: elide; }
+    }
+}
+
+component SkipButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> controls;
+    callback clicked;
+    out property <float> elapsed;
+    width: row.preferred-width;
+    height: 46 * Theme.u;
+    border-radius: 16 * Theme.u;
+    clip: true;
+    background: controls ? #1e1e1ed9 : a.has-hover ? Theme.bright : Theme.accent;
+    animate background { duration: 200ms; }
+    Timer { interval: 100ms; running: !controls && elapsed < 1; triggered => { elapsed += 0.01; } }
+    row := HorizontalLayout {
+        padding-left: 18 * Theme.u;
+        padding-right: 18 * Theme.u;
+        spacing: 8 * Theme.u;
+        VerticalLayout { alignment: center; Icon { source: @image-url("img/skip-next.svg"); size: 20 * Theme.u; } }
+        Text { text: root.text; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
+    }
+    if !controls : Rectangle { y: parent.height - self.height; height: 3 * Theme.u; background: #ffffff26; Rectangle { x: 0; width: parent.width * min(1, elapsed); background: #1e1e1ed9; } }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -345,6 +432,19 @@ export component App inherits Window {
     in property <[AddonRow]> providers;
     property <bool> edit-provider;
     property <ProviderForm> form;
+    in property <int> editor-level;
+    in property <CollectionForm> collection-form;
+    in property <[CollectionRow]> collection-rows;
+    in property <[string]> tmdb-kinds;
+    property <int> tmdb-kind;
+    property <int> tmdb-media;
+    property <int> doomed: -1;
+    changed editor-level => { doomed = -1; }
+    callback open-collections();
+    callback collection-action(string, int);
+    callback collection-field(string, string);
+    callback pick-source-option(int, int);
+    callback add-tmdb-source(int, string, string, bool) -> bool;
     callback set-connections(int);
     callback set-ahead(int);
     callback set-usenet-local(bool);
@@ -387,6 +487,28 @@ export component App inherits Window {
     in property <bool> addon-picked;
     in property <string> audio-delay;
     in property <string> skip-part;
+    in property <bool> next-card;
+    in-out property <Episode> next-up;
+    in property <string> next-note;
+    in property <bool> has-episodes;
+    in property <[Episode]> player-episodes;
+    in property <[string]> player-seasons;
+    in property <int> player-season;
+    in property <int> player-episode-start;
+    in property <string> playing-episode;
+    in property <bool> skip-intros;
+    in property <bool> skip-recaps;
+    in property <bool> skip-outros;
+    in property <bool> asking;
+    in property <bool> ask-watching;
+    in property <string> update-note;
+    in property <string> update-title;
+    in property <string> update-notes;
+    in property <string> update-button;
+    in property <float> update-progress;
+    property <bool> notes-open;
+    property <bool> update-hidden;
+    property <length> bar: update-title != "" && !update-hidden ? 68 * Theme.u : 0px;
     in property <[TuneRow]> tunes;
     in property <[TrackRow]> chapters;
     in property <bool> sync-subs;
@@ -453,6 +575,13 @@ export component App inherits Window {
     callback pick-tune(int, int);
     callback pick-chapter(int);
     callback skip-part-now();
+    callback close-next();
+    callback show-episodes();
+    callback pick-player-season(int);
+    callback switch-episode(string);
+    callback set-auto-skip(string, bool);
+    callback set-ask-watching(bool);
+    callback update-app();
     callback flip-clock();
     callback set-hover(bool);
     changed page => { Hover.shown = false; }
@@ -482,9 +611,36 @@ export component App inherits Window {
 
     Timer { interval: 10s; running: page == Page.home && hero-count > 1; triggered => { root.hero-pick(mod(hero-index + 1, hero-count)); } }
 
+    if bar > 0 && browsing : Rectangle {
+        x: 0;
+        y: 0;
+        height: bar;
+        background: Theme.raised;
+        Rectangle { x: 0; width: parent.width * update-progress; background: Theme.accent; animate width { duration: 180ms; } }
+        Rectangle { y: parent.height - 1px; height: 1px; background: #ffffff1f; }
+        HorizontalLayout {
+            padding-left: 28 * Theme.u;
+            padding-right: 18 * Theme.u;
+            spacing: 14 * Theme.u;
+            Mid { Icon { source: @image-url("img/download.svg"); size: 24 * Theme.u; } }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2 * Theme.u;
+                Text { text: update-title; color: Theme.text; font-size: 15.5 * Theme.u; font-weight: 600; overflow: elide; }
+                Text { text: update-note; color: update-progress > 0 ? Theme.text : Theme.dim; font-size: 13 * Theme.u; overflow: elide; }
+            }
+            if update-notes != "" : Mid { Round { size: 38 * Theme.u; icon-size: 20 * Theme.u; background: transparent; icon: @image-url("img/info.svg"); clicked => { notes-open = true; } } }
+            if update-button != "" : Mid { Btn { text: update-button; primary: true; clicked => { root.update-app(); } } }
+            if update-button != "" : Mid { Round { size: 38 * Theme.u; icon-size: 20 * Theme.u; background: transparent; icon: @image-url("img/close.svg"); clicked => { update-hidden = true; } } }
+        }
+    }
+
     Rectangle {
         x: side;
+        y: bar;
         width: parent.width - side;
+        height: parent.height - bar;
         clip: true;
         visible: browsing;
 
@@ -638,6 +794,7 @@ export component App inherits Window {
                     Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { category = 1; } }
                     Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { category = 2; } }
                     Category { icon: @image-url("img/home.svg"); text: "Home"; active: category == 3; clicked => { category = 3; } }
+                    Category { icon: @image-url("img/folder.svg"); text: "Collections"; active: category == 5; clicked => { category = 5; root.open-collections(); } }
                     Category { icon: @image-url("img/download.svg"); text: "Usenet"; active: category == 4; clicked => { category = 4; } }
                 }
                 Wordmark { x: 24 * Theme.u; y: parent.height - 78 * Theme.u; size: 34 * Theme.u; }
@@ -652,7 +809,7 @@ export component App inherits Window {
                     padding: 34 * Theme.u;
                     spacing: 18 * Theme.u;
                     alignment: start;
-                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : category == 3 ? "Home" : "Usenet"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
+                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : category == 3 ? "Home" : category == 4 ? "Usenet" : editor-level == 0 ? "Collections" : editor-level == 1 ? "Collection" : editor-level == 2 ? "Folder" : "Choose lists"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
                     if category == 0 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         if signed-in : Panel {
@@ -698,12 +855,16 @@ export component App inherits Window {
                         if !two-way : Note { text: "Changes you make here stay on this PC."; }
                     }
                     if category == 1 : Panel {
-                        Setting { icon: @image-url("img/skip-next.svg"); title: "Play the next episode automatically"; Mid { Toggle { on: autoplay; toggled(v) => { root.set-autoplay(v); } } } }
+                        Setting { icon: @image-url("img/skip-next.svg"); title: "Play the next episode automatically"; detail: "Shows a card at the credits, finds the same source and starts after 3 seconds."; Mid { Toggle { on: autoplay; toggled(v) => { root.set-autoplay(v); } } } }
+                        Setting { icon: @image-url("img/play.svg"); title: "Ask if you're still watching"; detail: "After three episodes in a row that started by themselves."; Mid { Toggle { on: ask-watching; toggled(v) => { root.set-ask-watching(v); } } } }
                         Setting { icon: @image-url("img/source.svg"); title: "Play torrents directly"; detail: "Other people sharing the file can see your IP address."; Mid { Toggle { on: torrents; toggled(v) => { root.set-torrents(v); } } } }
                         Setting { icon: @image-url("img/audio.svg"); title: "Audio language"; detail: "Two or three letter code, like en or jpn"; Mid { al := Field { width: 90 * Theme.u; text: audio-lang; edited(t) => { root.set-langs(t, sub-lang); } } } }
                         Setting { icon: @image-url("img/subs.svg"); title: "Subtitle language"; detail: "Leave empty for no preference"; Mid { sl := Field { width: 90 * Theme.u; text: sub-lang; edited(t) => { root.set-langs(audio-lang, t); } } } }
                         Setting { icon: @image-url("img/subs.svg"); title: "Sync addon subtitles to the audio"; detail: "Listens to a few short parts of the video when you pick one. Uses up to 250 MB."; Mid { Toggle { on: sync-subs; toggled(v) => { root.set-sync-subs(v); } } } }
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Skip buttons for intros and credits"; detail: "Looks up the times on IntroDB, which gets the IMDb number of what you play."; Mid { Toggle { on: look-up-parts; toggled(v) => { root.set-look-up-parts(v); } } } }
+                        Setting { icon: @image-url("img/skip-next.svg"); title: "Skip intros automatically"; detail: "Also anime openings."; Mid { Toggle { on: skip-intros; toggled(v) => { root.set-auto-skip("intro", v); } } } }
+                        Setting { icon: @image-url("img/skip-next.svg"); title: "Skip recaps automatically"; detail: "The \"previously on\" part."; Mid { Toggle { on: skip-recaps; toggled(v) => { root.set-auto-skip("recap", v); } } } }
+                        Setting { icon: @image-url("img/skip-next.svg"); title: "Skip outros automatically"; detail: "When there is a next episode, its card shows instead."; Mid { Toggle { on: skip-outros; toggled(v) => { root.set-auto-skip("outro", v); } } } }
                         Setting {
                             icon: @image-url("img/subs.svg"); title: "Subtitle size"; detail: sub-size; last: true;
                             Mid { Range { width: 200 * Theme.u; height: 24 * Theme.u; value: (sub-size - 24) / 56; picked(v) => { root.set-sub-size(round(24 + v * 56)); } } }
@@ -730,6 +891,89 @@ export component App inherits Window {
                                 Mid { Btn { text: "Edit"; clicked => { form = root.open-provider(i); edit-provider = true; } } }
                                 Mid { Btn { text: "Remove"; clicked => { root.remove-provider(i); } } }
                                 Mid { Toggle { on: p.enabled; toggled => { root.toggle-provider(i); } } }
+                            }
+                        }
+                    }
+                    if category == 5 && editor-level == 0 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        HorizontalLayout { alignment: start; Btn { text: "New collection"; primary: true; clicked => { root.collection-action("new", 0); } } }
+                        if collection-rows.length == 0 : Note { text: "A collection is a row of folders on Home. Each folder shows the addon or TMDB lists you pick for it."; }
+                        if collection-rows.length > 0 : Panel {
+                            for c[i] in collection-rows : Setting {
+                                icon: @image-url("img/folder.svg"); title: c.title; detail: c.detail; last: i == collection-rows.length - 1;
+                                if i > 0 : Mid { Btn { text: "Move up"; clicked => { doomed = -1; root.collection-action("up", i); } } }
+                                Mid { Btn { text: "Edit"; clicked => { root.collection-action("edit", i); } } }
+                                Mid { Btn { text: doomed == i ? "Really delete?" : "Delete"; primary: doomed == i; clicked => { if doomed == i { doomed = -1; root.collection-action("delete", i); } else { doomed = i; } } } }
+                            }
+                        }
+                    }
+                    if category == 5 && editor-level == 1 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        Panel {
+                            EditRow { label: "Name"; placeholder: "Collection name"; value: collection-form.title; edited(t) => { root.collection-field("title", t); } }
+                            Setting { icon: @image-url("img/bookmark.svg"); title: "Pin above catalogs"; detail: "Shows it above the normal rows on Home."; Mid { Toggle { on: collection-form.pinned; toggled(v) => { root.collection-field("pinToTop", v ? "true" : "false"); } } } }
+                            Setting { icon: @image-url("img/library.svg"); title: "Folder layout"; Mid { Dropdown { options: ["Tabs", "Rows", "Follow Home"]; current: collection-form.view; picked(i) => { root.collection-field("viewMode", i == 0 ? "TABBED_GRID" : i == 1 ? "ROWS" : "FOLLOW_LAYOUT"); } } } }
+                            Setting { icon: @image-url("img/done-all.svg"); title: "\"All\" tab"; detail: "Mixes every list in a folder into one tab."; last: true; Mid { Toggle { on: collection-form.all-tab; toggled(v) => { root.collection-field("showAllTab", v ? "true" : "false"); } } } }
+                        }
+                        HorizontalLayout { alignment: start; Btn { text: "Add folder"; clicked => { root.collection-action("add-folder", 0); } } }
+                        if collection-rows.length > 0 : Panel {
+                            for c[i] in collection-rows : Setting {
+                                icon: @image-url("img/folder.svg"); title: c.title; detail: c.detail; last: i == collection-rows.length - 1;
+                                if i > 0 : Mid { Btn { text: "Move up"; clicked => { root.collection-action("up-folder", i); } } }
+                                Mid { Btn { text: "Edit"; clicked => { root.collection-action("edit-folder", i); } } }
+                                Mid { Btn { text: "Remove"; clicked => { root.collection-action("delete-folder", i); } } }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 10 * Theme.u;
+                            Btn { text: "Save"; primary: true; clicked => { root.collection-action("save", 0); } }
+                            Btn { text: "Cancel"; clicked => { root.collection-action("cancel", 0); } }
+                        }
+                    }
+                    if category == 5 && editor-level == 2 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        Panel {
+                            EditRow { label: "Name"; placeholder: "Folder name"; value: collection-form.title; edited(t) => { root.collection-field("title", t); } }
+                            EditRow { label: "Cover picture"; placeholder: "Picture link (optional)"; value: collection-form.cover; edited(t) => { root.collection-field("coverImageUrl", t); } }
+                            EditRow { label: "Moving cover"; placeholder: "GIF link (optional)"; value: collection-form.gif; edited(t) => { root.collection-field("focusGifUrl", t); } }
+                            EditRow { label: "Emoji"; placeholder: "Used when there is no picture (optional)"; value: collection-form.emoji; edited(t) => { root.collection-field("coverEmoji", t); } }
+                            Setting { icon: @image-url("img/library.svg"); title: "Shape"; Mid { Dropdown { options: ["Poster", "Wide", "Square"]; current: collection-form.shape; picked(i) => { root.collection-field("tileShape", i == 0 ? "poster" : i == 1 ? "landscape" : "square"); } } } }
+                            Setting { icon: @image-url("img/info.svg"); title: "Hide the name"; detail: "Only shows the cover."; last: true; Mid { Toggle { on: collection-form.hide-title; toggled(v) => { root.collection-field("hideTitle", v ? "true" : "false"); } } } }
+                        }
+                        Panel {
+                            Setting { icon: @image-url("img/link.svg"); title: "Lists from your addons"; Mid { Btn { text: "Choose"; clicked => { root.collection-action("add-lists", 0); } } } }
+                            Setting {
+                                icon: @image-url("img/add.svg"); title: "Add from TMDB"; last: true;
+                                Mid { Dropdown { options: tmdb-kinds; current: tmdb-kind; picked(i) => { tmdb-kind = i; } } }
+                                if tmdb-kind == 2 || tmdb-kind > 3 : Mid { Dropdown { options: ["Movies", "Series"]; current: tmdb-media; picked(i) => { tmdb-media = i; } } }
+                                Mid { tmdb-link := Field { width: 210 * Theme.u; placeholder: tmdb-kind == 6 ? "No link needed" : "Link or number"; } }
+                                Mid { tmdb-name := Field { width: 170 * Theme.u; placeholder: "Name (optional)"; } }
+                                Mid { Btn { text: "Add"; clicked => { if root.add-tmdb-source(tmdb-kind, tmdb-link.text, tmdb-name.text, tmdb-media == 1) { tmdb-link.text = ""; tmdb-name.text = ""; } } } }
+                            }
+                        }
+                        if collection-rows.length > 0 : Panel {
+                            for c[i] in collection-rows : Setting {
+                                icon: @image-url("img/library.svg"); title: c.title; detail: c.detail; last: i == collection-rows.length - 1;
+                                if c.options.length > 0 : Mid { Dropdown { options: c.options; current: c.picked; picked(o) => { root.pick-source-option(i, o); } } }
+                                if i > 0 : Mid { Btn { text: "Move up"; clicked => { root.collection-action("up-source", i); } } }
+                                Mid { Btn { text: "Remove"; clicked => { root.collection-action("remove-source", i); } } }
+                            }
+                        }
+                        HorizontalLayout { alignment: start; Btn { text: "Done"; primary: true; clicked => { root.collection-action("folder-done", 0); } } }
+                    }
+                    if category == 5 && editor-level == 3 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        HorizontalLayout {
+                            spacing: 12 * Theme.u;
+                            Field { placeholder: "Search your lists"; edited(t) => { root.collection-field("filter", t); } }
+                            Mid { Btn { text: "Done"; primary: true; clicked => { root.collection-action("lists-done", 0); } } }
+                        }
+                        if collection-rows.length == 0 : Note { text: "No lists found."; }
+                        if collection-rows.length > 0 : Panel {
+                            for c[i] in collection-rows : Setting {
+                                icon: @image-url("img/link.svg"); title: c.title; detail: c.detail; last: i == collection-rows.length - 1;
+                                Mid { Toggle { on: c.on; toggled => { root.collection-action("toggle-list", i); } } }
                             }
                         }
                     }
@@ -763,7 +1007,8 @@ export component App inherits Window {
 
     if browsing : Sidebar {
         x: 0;
-        height: parent.height;
+        y: bar;
+        height: parent.height - bar;
         active: section;
         name: profile-name;
         initial: profile-initial;
@@ -772,7 +1017,7 @@ export component App inherits Window {
     }
     if page == Page.home && hero-count > 0 : Round {
         x: parent.width - 78 * Theme.u;
-        y: 30 * Theme.u + main.offset;
+        y: bar + 30 * Theme.u + main.offset;
         icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg");
         clicked => { full = !full; }
     }
@@ -1036,6 +1281,7 @@ export component App inherits Window {
                 Control { icon: @image-url("img/subs.svg"); clicked => { panel = 1; } }
                 Control { icon: @image-url("img/audio.svg"); clicked => { panel = 2; } }
                 Control { icon: @image-url("img/source.svg"); clicked => { root.show-sources(); panel = 3; } }
+                if has-episodes : Control { icon: @image-url("img/episodes.svg"); clicked => { root.show-episodes(); panel = 5; } }
                 Control { icon: @image-url("img/settings.svg"); clicked => { panel = 4; } }
                 Rectangle { horizontal-stretch: 1; }
                 Control { icon: volume == 0 ? @image-url("img/volume-muted.svg") : @image-url("img/volume.svg"); clicked => { root.set-volume(volume == 0 ? 100 : 0); } }
@@ -1052,12 +1298,88 @@ export component App inherits Window {
             Round { size: 44 * Theme.u; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { full = !full; } }
             Round { size: 44 * Theme.u; icon: @image-url("img/close.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { root.back(); } }
         }
-        if skip-part != "" && panel == 0 && !resting : Btn {
+        if next-card && panel == 0 && (asking || !resting) : Rectangle {
+            x: parent.width - self.width - hp;
+            y: parent.height - self.height - 116 * Theme.u;
+            width: 440 * Theme.u;
+            height: 84 * Theme.u;
+            border-radius: 16 * Theme.u;
+            border-width: 1px;
+            border-color: #ffffff1f;
+            background: card-touch.has-hover ? #262626f0 : #191919e3;
+            card-touch := TouchArea { mouse-cursor: pointer; clicked => { root.next-episode(); } }
+            Rectangle {
+                x: 10 * Theme.u;
+                width: 114 * Theme.u;
+                height: 64 * Theme.u;
+                border-radius: 10 * Theme.u;
+                clip: true;
+                background: Theme.raised;
+                if next-up.ready : Image { width: 100%; height: 100%; source: next-up.image; image-fit: cover; }
+            }
+            VerticalLayout {
+                x: 136 * Theme.u;
+                width: parent.width - self.x - next-buttons.preferred-width - 18 * Theme.u;
+                alignment: center;
+                spacing: 3 * Theme.u;
+                Text { text: next-up.label; color: #ffffffcc; font-size: 12.5 * Theme.u; font-weight: 500; overflow: elide; }
+                Text { text: next-up.title; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; overflow: elide; }
+                if next-note != "" : Text { text: next-note; color: #ffffffc7; font-size: 12.5 * Theme.u; overflow: elide; }
+            }
+            next-buttons := HorizontalLayout {
+                x: parent.width - self.width - 10 * Theme.u;
+                width: self.preferred-width;
+                spacing: 6 * Theme.u;
+                Mid { Btn { height: 34 * Theme.u; text: "Play"; clicked => { root.next-episode(); } } }
+                if asking : Mid { Btn { height: 34 * Theme.u; text: "Exit"; clicked => { root.back(); } } }
+                if !asking : Mid { Round { size: 30 * Theme.u; icon-size: 17 * Theme.u; background: transparent; icon: @image-url("img/close.svg"); clicked => { root.close-next(); } } }
+            }
+        }
+        if skip-part != "" && !next-card : SkipButton {
             x: parent.width - self.width - hp;
             y: parent.height - 160 * Theme.u;
+            visible: panel == 0 && !resting && (shown || self.elapsed < 1);
             text: skip-part;
-            primary: true;
+            controls: shown;
             clicked => { root.skip-part-now(); }
+        }
+        if panel == 5 : TouchArea {
+            clicked => { panel = 0; }
+            Rectangle { background: #0000008a; }
+            TouchArea {
+                x: parent.width - self.width;
+                width: min(parent.width * 0.9, 560 * Theme.u);
+                Rectangle { background: #101010f2; border-top-left-radius: 24 * Theme.u; border-bottom-left-radius: 24 * Theme.u; }
+                Text { x: 24 * Theme.u; y: 24 * Theme.u; text: "Episodes"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+                Round { x: parent.width - 62 * Theme.u; y: 18 * Theme.u; size: 38 * Theme.u; icon-size: 20 * Theme.u; background: #ffffff14; icon: @image-url("img/close.svg"); clicked => { panel = 0; } }
+                Flickable {
+                    x: 24 * Theme.u;
+                    y: 74 * Theme.u;
+                    width: parent.width - 48 * Theme.u;
+                    height: 36 * Theme.u;
+                    content-width: max(self.width, season-chips.preferred-width);
+                    season-chips := HorizontalLayout {
+                        x: 0;
+                        width: self.preferred-width;
+                        spacing: 8 * Theme.u;
+                        for n[i] in player-seasons : Chip { text: n; active: i == player-season; clicked => { root.pick-player-season(i); } }
+                    }
+                }
+                list := ListView {
+                    property <int> start: player-episode-start;
+                    function show-start() { self.content-y = min(0px, max(self.height - player-episodes.length * 120 * Theme.u, -player-episode-start * 120 * Theme.u)); }
+                    changed start => { self.show-start(); }
+                    init => { self.show-start(); }
+                    x: 24 * Theme.u;
+                    y: 124 * Theme.u;
+                    width: parent.width - 48 * Theme.u;
+                    height: parent.height - self.y - 10 * Theme.u;
+                    for e in player-episodes : Rectangle {
+                        height: 120 * Theme.u;
+                        EpisodeItem { y: 0; data: e; playing: e.id == playing-episode; clicked => { root.switch-episode(e.id); } }
+                    }
+                }
+            }
         }
         if panel == 3 : TouchArea {
             clicked => { panel = 0; }
@@ -1167,6 +1489,28 @@ export component App inherits Window {
                     Btn { text: "Cancel"; clicked => { root.answer-delete(false); } }
                     Btn { text: "Delete"; primary: true; clicked => { root.answer-delete(true); } }
                 }
+            }
+        }
+    }
+
+    if notes-open : TouchArea {
+        clicked => { notes-open = false; }
+        Rectangle { background: #000000b0; }
+        TouchArea {
+            width: 620 * Theme.u;
+            height: min(parent.height * 0.8, notes-text.preferred-height + 150 * Theme.u);
+            Rectangle { border-radius: 28 * Theme.u; background: #1b1b1b; }
+            Text { x: 28 * Theme.u; y: 26 * Theme.u; text: "Release notes"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+            Text { x: 28 * Theme.u; y: 56 * Theme.u; text: update-title; color: Theme.dim; font-size: 13 * Theme.u; }
+            Round { x: parent.width - 62 * Theme.u; y: 22 * Theme.u; size: 38 * Theme.u; icon-size: 20 * Theme.u; background: #ffffff14; icon: @image-url("img/close.svg"); clicked => { notes-open = false; } }
+            ScrollView {
+                x: 28 * Theme.u;
+                y: 92 * Theme.u;
+                width: parent.width - 48 * Theme.u;
+                height: parent.height - self.y - 24 * Theme.u;
+                content-width: self.visible-width;
+                content-height: notes-text.preferred-height;
+                notes-text := Text { width: parent.visible-width; text: update-notes; color: #c9ccd0; font-size: 14.5 * Theme.u; wrap: word-wrap; }
             }
         }
     }

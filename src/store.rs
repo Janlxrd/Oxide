@@ -61,6 +61,9 @@ pub enum Change {
     Unwatched { id: String, season: Option<i64>, episode: Option<i64> },
     Addon { url: String, name: String, enabled: bool, add: bool },
     DropAddon { url: String },
+    Collection { id: String, value: serde_json::Value },
+    DropCollection { id: String },
+    CollectionOrder { ids: Vec<String> },
 }
 
 impl Change {
@@ -72,7 +75,13 @@ impl Change {
             Change::DropProgress { key, .. } => (1, key.clone()),
             Change::Watched { id, season, episode, .. } | Change::Unwatched { id, season, episode } => (2, watched_key(id, *season, *episode)),
             Change::Addon { url, .. } | Change::DropAddon { url } => (3, url.clone()),
+            Change::Collection { id, .. } | Change::DropCollection { id } => (4, id.clone()),
+            Change::CollectionOrder { .. } => (5, String::new()),
         }
+    }
+
+    pub fn is_collection(&self) -> bool {
+        self.slot().0 > 3
     }
 
     pub fn is_addon(&self) -> bool {
@@ -107,10 +116,13 @@ pub struct State {
     pub season_text: bool,
     pub no_sub_sync: bool,
     pub no_skip_lookup: bool,
+    pub auto_skip: Vec<String>,
+    pub ask_watching: bool,
     pub tunes: HashMap<String, usize>,
     pub time_left: bool,
     pub usenet: crate::usenet::Settings,
     pub collections: Vec<Collection>,
+    pub collection_rows: Vec<serde_json::Value>,
     pub addons: Vec<Entry>,
     pub library: Vec<Meta>,
     pub library_added: HashSet<String>,
