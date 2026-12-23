@@ -105,6 +105,7 @@ pub struct State {
     pub locked: bool,
     pub owner: Option<String>,
     pub two_way: bool,
+    pub keep_off: bool,
     pub outbox: Vec<Change>,
     pub server_progress: HashSet<String>,
     pub server_watched: HashSet<String>,
@@ -299,6 +300,7 @@ impl State {
         if self.owner != self.email {
             self.owner = self.email.clone();
             self.two_way = false;
+            self.keep_off = false;
             self.outbox.clear();
             self.server_progress.clear();
             self.server_watched.clear();

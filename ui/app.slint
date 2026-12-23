@@ -450,7 +450,7 @@ export component App inherits Window {
                                 if profiles.length > 0 : Mid { Dropdown { options: profiles; current: profile; picked(i) => { root.pick-profile(i); } } }
                             }
                             Setting {
-                                icon: @image-url("img/refresh.svg"); title: "Send changes to Nuvio"; detail: "Experimental. Your library, watched marks and progress on this profile. Saves a backup on this PC first."; last: true;
+                                icon: @image-url("img/refresh.svg"); title: "Send changes to Nuvio"; detail: "Your library, watched marks and progress on this profile. Saves a backup on this PC first."; last: true;
                                 Mid { Toggle { on: two-way; toggled(v) => { root.set-two-way(v); } } }
                             }
                         }
@@ -459,7 +459,7 @@ export component App inherits Window {
                                 padding: 22 * Theme.u;
                                 spacing: 14 * Theme.u;
                                 Text { text: "Sign in to Nuvio"; color: Theme.text; font-size: 17 * Theme.u; font-weight: 600; }
-                                Note { text: "Same account as the Nuvio app. Your addons, library and watch progress are copied here."; }
+                                Note { text: "Same account as the Nuvio app. Your addons, library and watch progress are copied here, and changes you make are sent back."; }
                                 email := Field { placeholder: "Email"; accepted => { pass.grab(); } }
                                 pass := Field { placeholder: "Password"; password: true; accepted => { root.sign-in(email.text, pass.text); } }
                                 HorizontalLayout { alignment: start; Btn { primary: true; enabled: !busy; text: busy ? "Signing in" : "Sign in"; clicked => { root.sign-in(email.text, pass.text); } } }

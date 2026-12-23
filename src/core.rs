@@ -1717,6 +1717,9 @@ impl Core {
                         c.apply(data, true);
                         c.synced = Some(profile.index);
                         c.ui.set_account_error("".into());
+                        if !c.state.two_way && !c.state.keep_off {
+                            c.set_two_way(true);
+                        }
                         c.flush();
                     }
                     Ok(_) => {}
@@ -1798,6 +1801,7 @@ impl Core {
         if !on {
             return self.change(|s| {
                 s.two_way = false;
+                s.keep_off = true;
                 s.outbox.clear();
             });
         }
@@ -1806,6 +1810,7 @@ impl Core {
             self.show_settings();
             return self.toast("Sync first, then turn this on.");
         };
+        self.state.keep_off = false;
         let folder = self.dir.join("backups");
         self.ui.set_busy(true);
         self.rt.spawn(async move {
@@ -1819,7 +1824,7 @@ impl Core {
             post(move |c| {
                 c.ui.set_busy(false);
                 match got {
-                    Ok(()) if c.state.profile == profile => {
+                    Ok(()) if c.state.profile == profile && !c.state.keep_off => {
                         c.change(|s| s.two_way = true);
                         c.toast("Backup saved. Changes on this profile now go to Nuvio.");
                     }

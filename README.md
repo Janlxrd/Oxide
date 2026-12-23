@@ -26,7 +26,7 @@ Oxide has fewer features, which is part of the difference.
 
 ## What it doesn't do
 
-- Sending changes to your Nuvio account is experimental and off until you turn it on for a profile in Settings. It has only been tested against a fake server, so try it on a spare profile first. It covers your library, watched marks and progress. Addon changes stay on your PC. Oxide saves a backup of the profile first, but it can't restore that backup for you yet.
+- Sync covers your library, watched marks and progress. Addon changes stay on your PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it sends anything, but it can't restore that backup for you yet.
 - No Trakt, Simkl, Usenet, watch parties, downloads, or plugins.
 - Direct torrent playback is off until you allow it.
 
