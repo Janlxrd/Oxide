@@ -1784,6 +1784,7 @@ impl Core {
     pub fn show_settings(&mut self) {
         let s = &self.state;
         self.ui.set_autoplay(s.autoplay_next);
+        self.ui.set_sync_subs(!s.no_sub_sync);
         self.ui.global::<Hover>().set_enabled(!s.no_hover);
         self.ui.set_torrents(s.allow_torrents);
         self.ui.set_audio_lang(s.audio_lang.as_str().into());

@@ -9,5 +9,7 @@ pub mod player;
 pub mod seasons;
 pub mod store;
 pub mod stream;
+pub mod subsync;
 pub mod sync;
 pub mod usenet;
+pub mod voice;

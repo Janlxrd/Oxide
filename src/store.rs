@@ -105,6 +105,7 @@ pub struct State {
     pub hide_type: bool,
     pub no_hover: bool,
     pub season_text: bool,
+    pub no_sub_sync: bool,
     pub usenet: crate::usenet::Settings,
     pub collections: Vec<Collection>,
     pub addons: Vec<Entry>,

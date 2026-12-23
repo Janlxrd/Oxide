@@ -358,6 +358,10 @@ export component App inherits Window {
     in property <[TrackRow]> subs;
     in property <[TrackRow]> addon-subs;
     in property <bool> sub-off;
+    in property <string> sub-delay;
+    in property <bool> syncing;
+    in property <bool> addon-picked;
+    in property <bool> sync-subs;
     in property <bool> has-next;
     in-out property <int> panel;
     in-out property <bool> controls: true;
@@ -412,6 +416,9 @@ export component App inherits Window {
     callback toggle-addon(int);
     callback remove-addon(int);
     callback set-autoplay(bool);
+    callback set-sync-subs(bool);
+    callback shift-subs(float);
+    callback sync-to-audio();
     callback set-hover(bool);
     changed page => { Hover.shown = false; }
     callback set-torrents(bool);
@@ -660,6 +667,7 @@ export component App inherits Window {
                         Setting { icon: @image-url("img/source.svg"); title: "Play torrents directly"; detail: "Other people sharing the file can see your IP address."; Mid { Toggle { on: torrents; toggled(v) => { root.set-torrents(v); } } } }
                         Setting { icon: @image-url("img/audio.svg"); title: "Audio language"; detail: "Two or three letter code, like en or jpn"; Mid { al := Field { width: 90 * Theme.u; text: audio-lang; edited(t) => { root.set-langs(t, sub-lang); } } } }
                         Setting { icon: @image-url("img/subs.svg"); title: "Subtitle language"; detail: "Leave empty for no preference"; Mid { sl := Field { width: 90 * Theme.u; text: sub-lang; edited(t) => { root.set-langs(audio-lang, t); } } } }
+                        Setting { icon: @image-url("img/subs.svg"); title: "Sync addon subtitles to the audio"; detail: "Listens to a few short parts of the video when you pick one. Uses up to 250 MB."; Mid { Toggle { on: sync-subs; toggled(v) => { root.set-sync-subs(v); } } } }
                         Setting {
                             icon: @image-url("img/subs.svg"); title: "Subtitle size"; detail: sub-size; last: true;
                             Mid { Range { width: 200 * Theme.u; height: 24 * Theme.u; value: (sub-size - 24) / 56; picked(v) => { root.set-sub-size(round(24 + v * 56)); } } }
@@ -1056,6 +1064,18 @@ export component App inherits Window {
                         padding-left: 18 * Theme.u;
                         padding-right: 18 * Theme.u;
                         spacing: 6 * Theme.u;
+                        if panel == 1 && !sub-off : HorizontalLayout {
+                            spacing: 8 * Theme.u;
+                            Text { text: "Delay"; color: Theme.dim; font-size: 14.5 * Theme.u; vertical-alignment: center; }
+                            Text { text: sub-delay; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                            Btn { text: "Earlier"; clicked => { root.shift-subs(-0.1); } }
+                            Btn { text: "Later"; clicked => { root.shift-subs(0.1); } }
+                            Btn { text: "Reset"; clicked => { root.shift-subs(0); } }
+                        }
+                        if panel == 1 && addon-picked : HorizontalLayout {
+                            alignment: start;
+                            Btn { text: syncing ? "Listening..." : "Sync to audio"; enabled: !syncing; clicked => { root.sync-to-audio(); } }
+                        }
                         if panel == 1 : Track { text: "Off"; active: sub-off; clicked => { root.pick-sub(0); } }
                         for t in panel == 1 ? subs : audio : Track { text: t.label; active: t.selected; clicked => { if panel == 1 { root.pick-sub(t.id); } else { root.pick-audio(t.id); } } }
                         if panel == 1 && addon-subs.length > 0 : Text { text: "From addons"; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; height: 34 * Theme.u; vertical-alignment: center; }

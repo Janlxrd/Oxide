@@ -95,6 +95,7 @@ fn wire(ui: &App) {
     });
     ui.on_remove_provider(|i| with(|c| c.remove_provider(i as usize)));
     ui.on_toggle_provider(|i| with(|c| c.change(|s| s.usenet.providers[i as usize].enabled ^= true)));
+    ui.on_set_sync_subs(|v| with(|c| c.change(|s| s.no_sub_sync = !v)));
     ui.on_set_autoplay(|v| with(|c| c.change(|s| s.autoplay_next = v)));
     ui.on_set_torrents(|v| with(|c| c.change(|s| s.allow_torrents = v)));
     ui.on_answer_torrents(|v| with(|c| c.answer_torrents(v)));
@@ -107,6 +108,8 @@ fn wire(ui: &App) {
     ui.on_pick_audio(|i| with(|c| c.pick_audio(i as i64)));
     ui.on_pick_sub(|i| with(|c| c.pick_sub(i as i64)));
     ui.on_pick_addon_sub(|i| with(|c| c.pick_addon_sub(i as usize)));
+    ui.on_shift_subs(|by| with(|c| c.shift_subtitles(by as f64)));
+    ui.on_sync_to_audio(|| with(|c| c.sync_subtitles(true)));
     ui.on_controls_moved(|| with(|c| c.place_subtitles()));
     ui.on_next_episode(|| with(Core::next_episode));
     let menu = ui.global::<Menu>();

@@ -25,6 +25,7 @@ Oxide has fewer features, which is part of the difference.
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
 - A Sources panel in the player to switch streams while you watch
 - Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
+- Subtitle delay, and automatic sync for addon subtitles. Oxide listens to a few short parts of the video and lines the subtitles up with the speech
 - Usenet streams from addons, with your own providers, a connection limit and read-ahead
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too
 - Right-click menus to add to your library, mark as watched, or start from the beginning
@@ -35,6 +36,7 @@ Oxide has fewer features, which is part of the difference.
 - Sync covers your addons, library, watched marks and progress. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
 - Collections can only be viewed. Create and edit them in Nuvio. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
 - No Trakt, Simkl, watch parties, or plugins.
+- Subtitle sync covers a fixed shift and a different frame rate. It can't fix subtitles made for a different cut.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
 - Torrents are off until you allow them.
 - Downloads run only while Oxide is open, and playlist streams (.m3u8, .mpd) can't be downloaded.
@@ -68,6 +70,7 @@ To build the installer, put the release files in `dist` and compile `installer.i
 - [NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop) (GPL-3.0): the design, icons, and behavior Oxide is ported from, and the torrent engine
 - [mpv](https://github.com/mpv-player/mpv): video playback. Releases include libmpv v0.40.0-465-gf6c116491.
 - [nuvio-usenet-engine](https://github.com/NuvioMedia/nuvio-usenet-engine) (GPL-3.0): Usenet playback. Releases include its `usenet-desktop-7aa1cabcf859a259` build, with notices in `licenses/usenet`.
+- [Silero VAD](https://github.com/snakers4/silero-vad) (MIT): finds speech for subtitle sync
 - [Slint](https://github.com/slint-ui/slint): the interface toolkit
 - [TVmaze](https://www.tvmaze.com) (CC BY-SA): season posters when no TMDB key is set
 

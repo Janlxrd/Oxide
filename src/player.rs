@@ -6,6 +6,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 type Raw = *mut c_void;
 
@@ -91,6 +92,7 @@ pub enum Command {
     Subtitle(Option<i64>),
     AddSubtitle(String, String),
     SubtitleSize(i64),
+    SubtitleTiming(f64, f64),
     SubtitlePosition(i64),
     Quit,
 }
@@ -101,6 +103,7 @@ pub struct Track {
     pub kind: String,
     pub label: String,
     pub selected: bool,
+    pub external: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -112,6 +115,7 @@ pub struct Snapshot {
     pub position: f64,
     pub duration: f64,
     pub cached_until: f64,
+    pub size: f64,
     pub tracks: Vec<Track>,
     pub error: Option<String>,
 }
@@ -128,7 +132,7 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
             if let Some(n) = crate::json::int(t, "demux-channel-count").filter(|_| kind == "audio") {
                 parts.push(format!("{n} ch"));
             }
-            Some(Track { id, kind, label: if parts.is_empty() { format!("Track {id}") } else { parts.join(" · ") }, selected: crate::json::flag(t, "selected") })
+            Some(Track { id, kind, label: if parts.is_empty() { format!("Track {id}") } else { parts.join(" · ") }, selected: crate::json::flag(t, "selected"), external: crate::json::flag(t, "external") })
         })
         .collect()
 }
@@ -241,6 +245,28 @@ impl Mpv {
         self.set("slang", &m.sub_lang);
         self.set("sid", "auto");
         self.set("aid", "auto");
+        self.request(m)
+    }
+
+    pub fn play_through(&self, m: &Media, stop: &dyn Fn() -> bool) -> Result<()> {
+        self.request(m)?;
+        let end = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < end && !stop() {
+            unsafe {
+                let event = &*(self.api.wait_event)(self.raw, 0.1);
+                if event.id == 7 {
+                    let end = &*(event.data as *const EndFile);
+                    if end.reason == 4 {
+                        bail!("{}", self.error(end.error));
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        bail!("Reading the sound took too long")
+    }
+
+    fn request(&self, m: &Media) -> Result<()> {
         self.set("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36");
         self.set("referrer", "");
         self.run(&["change-list", "http-header-fields", "clr", ""], true)?;
@@ -299,6 +325,11 @@ impl Mpv {
                         self.set("sub-font-size", &size.to_string());
                         Ok(())
                     }
+                    Command::SubtitleTiming(delay, speed) => {
+                        self.set("sub-delay", &format!("{delay:.3}"));
+                        self.set("sub-speed", &format!("{speed:.6}"));
+                        Ok(())
+                    }
                     Command::SubtitlePosition(at) => {
                         self.set("sub-pos", &at.to_string());
                         Ok(())
@@ -338,6 +369,7 @@ impl Mpv {
                 position: self.number("time-pos"),
                 duration: self.number("duration"),
                 cached_until: self.number("demuxer-cache-time"),
+                size: self.number("file-size"),
                 tracks: if loaded { parse_tracks(&self.get("track-list").unwrap_or_default()) } else { vec![] },
                 error: error.clone(),
             };

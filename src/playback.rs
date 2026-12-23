@@ -5,6 +5,7 @@ use nuvio::engine::Engine;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
 use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle, next_match};
+use nuvio::subsync::{self, Fit};
 use nuvio::usenet::Usenet;
 use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
@@ -36,6 +37,10 @@ pub struct Session {
     snapshot: Snapshot,
     subtitles: Vec<Subtitle>,
     picked_subtitle: Option<usize>,
+    media: Media,
+    delay: f64,
+    speed: f64,
+    listening: Arc<AtomicBool>,
     id: u64,
     saved_at: i64,
     ended: bool,
@@ -164,7 +169,7 @@ impl Core {
             let mpv = Mpv::open(&dll)?;
             let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
             MPV.set(Some(mpv));
-            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, id: 0, saved_at: 0, ended: false });
+            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
         }
         Ok(self.player.as_mut().unwrap())
     }
@@ -210,6 +215,7 @@ impl Core {
         self.go(Page::Player);
         keep_awake(true);
         ACTIVE.set(true);
+        self.time_subtitles(0.0, 1.0);
         self.load_subtitles(id, stream.subtitles.clone());
         match stream.source.clone() {
             Source::Torrent { hash, file_idx, trackers } => {
@@ -274,6 +280,7 @@ impl Core {
         if let Some(m) = s.pending.take() {
             s.remote.send(Command::Volume(volume));
             s.remote.send(Command::SubtitleSize(size));
+            s.media = m.clone();
             s.remote.send(Command::Load(m));
         }
         self.place_subtitles();
@@ -297,6 +304,7 @@ impl Core {
         let Some(s) = self.player.as_mut() else { return };
         let id = s.id;
         let before = std::mem::replace(&mut s.snapshot, now.clone());
+        let addon = s.picked_subtitle.is_some();
         if let Some(e) = now.error {
             return self.playback_failed(id, e);
         }
@@ -310,10 +318,10 @@ impl Core {
         self.ui.set_cached(now.cached_until as f32);
         self.ui.set_clock(format!("{} / {}", time(now.position), time(now.duration)).into());
         if before.tracks != now.tracks {
-            let rows = |kind: &str| ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == kind).map(|t| TrackRow { id: t.id as i32, label: t.label.as_str().into(), selected: t.selected }).collect::<Vec<_>>()));
+            let rows = |kind: &str| ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == kind && !t.external).map(|t| TrackRow { id: t.id as i32, label: t.label.as_str().into(), selected: t.selected }).collect::<Vec<_>>()));
             self.ui.set_audio(rows("audio"));
             let subs = rows("sub");
-            self.ui.set_sub_off(!subs.iter().any(|t| t.selected));
+            self.ui.set_sub_off(!addon && !subs.iter().any(|t| t.selected));
             self.ui.set_subs(subs);
         }
         if before.paused != now.paused {
@@ -485,6 +493,7 @@ impl Core {
         if let Some(s) = self.player.as_mut() {
             s.picked_subtitle = None;
         }
+        self.time_subtitles(0.0, 1.0);
         self.show_addon_subtitles();
     }
 
@@ -493,7 +502,74 @@ impl Core {
         let Some(sub) = s.subtitles.get(i).cloned() else { return };
         s.picked_subtitle = Some(i);
         s.remote.send(Command::AddSubtitle(sub.url, sub.lang));
+        let direct = matches!(s.stream.as_ref().map(|s| &s.source), Some(Source::Direct(_)));
+        self.time_subtitles(0.0, 1.0);
         self.show_addon_subtitles();
+        if direct && !self.state.no_sub_sync {
+            self.sync_subtitles(false);
+        }
+    }
+
+    fn time_subtitles(&mut self, delay: f64, speed: f64) {
+        let Some(s) = self.player.as_mut() else { return };
+        s.listening.store(false, Ordering::SeqCst);
+        (s.delay, s.speed) = (delay, speed);
+        s.remote.send(Command::SubtitleTiming(delay, speed));
+        self.ui.set_syncing(false);
+        self.ui.set_sub_delay(format!("{delay:+.1} s").into());
+    }
+
+    pub fn shift_subtitles(&mut self, by: f64) {
+        let Some(s) = self.player.as_ref() else { return };
+        let (delay, speed) = if by == 0.0 { (0.0, 1.0) } else { ((s.delay + by).clamp(-60.0, 60.0), s.speed) };
+        self.time_subtitles(delay, speed);
+    }
+
+    pub fn sync_subtitles(&mut self, asked: bool) {
+        let Some(dll) = library("libmpv-2.dll") else { return };
+        let Some(s) = self.player.as_mut() else { return };
+        let Some(sub) = s.picked_subtitle.and_then(|i| s.subtitles.get(i).cloned()) else { return };
+        let (duration, size) = (s.snapshot.duration, s.snapshot.size);
+        let room = if size > 0.0 { 50e6 / (size / duration) } else { 20.0 };
+        if duration < 60.0 || (!asked && room < 12.0) {
+            return;
+        }
+        let length = room.clamp(12.0, 45.0);
+        let track = s.snapshot.tracks.iter().find(|t| t.kind == "audio" && t.selected).map(|t| t.id);
+        s.listening.store(false, Ordering::SeqCst);
+        s.listening = Arc::new(AtomicBool::new(true));
+        let (on, media, http, file) = (s.listening.clone(), s.media.clone(), self.http.clone(), self.dir.join("listen.wav"));
+        self.ui.set_syncing(true);
+        self.rt.spawn(async move {
+            let saved = std::fs::read(&sub.url).ok();
+            let text = async { if let Some(b) = saved { return Ok(String::from_utf8_lossy(&b).into_owned()) }; anyhow::Ok(http.get(&sub.url).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?) }.await;
+            let heard = on.clone();
+            let work = move || -> Result<Option<Fit>> {
+                let cues = subsync::cues(&text?);
+                let stop = || !heard.load(Ordering::SeqCst);
+                let spots = subsync::spots(&cues, duration, 5, length).into_iter().map(|at| subsync::listen(&dll, &media, track, at, length, &file, &stop)).collect::<Result<Vec<_>>>()?;
+                Ok(subsync::align(&cues, &spots).filter(Fit::sure))
+            };
+            let fit = tokio::task::spawn_blocking(work).await.ok().and_then(Result::ok).flatten();
+            post(move |c| {
+                if on.load(Ordering::SeqCst) {
+                    c.subtitles_synced(fit, asked);
+                }
+            });
+        });
+    }
+
+    fn subtitles_synced(&mut self, fit: Option<Fit>, asked: bool) {
+        self.ui.set_syncing(false);
+        match fit {
+            Some(f) if f.speed != 1.0 || f.delay.abs() >= 0.2 => {
+                self.time_subtitles(f.delay, f.speed);
+                self.toast(format!("Subtitles synced ({:+.1} s)", f.delay));
+            }
+            Some(_) if asked => self.toast("These subtitles are already in sync"),
+            None if asked => self.toast("Couldn't match these subtitles to the audio"),
+            _ => {}
+        }
     }
 
     pub fn set_addon_subtitles(&mut self, id: u64, all: Vec<Subtitle>) {
@@ -506,6 +582,9 @@ impl Core {
     fn show_addon_subtitles(&mut self) {
         let Some(s) = self.player.as_ref() else { return };
         let rows: Vec<TrackRow> = s.subtitles.iter().enumerate().map(|(i, x)| TrackRow { id: i as i32, label: format!("{} {}", x.lang, i + 1).into(), selected: s.picked_subtitle == Some(i) }).collect();
+        let addon = s.picked_subtitle.is_some();
+        self.ui.set_addon_picked(addon);
+        self.ui.set_sub_off(!addon && !s.snapshot.tracks.iter().any(|t| t.kind == "sub" && t.selected));
         self.ui.set_addon_subs(ModelRc::new(VecModel::from(rows)));
     }
 }
