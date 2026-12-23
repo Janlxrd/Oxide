@@ -59,3 +59,47 @@ fn listens_to_a_part_of_a_video() {
     assert!(listen(&dll, &media, None, 10.0, 4.0, &dir.join("a.wav"), &|| true).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn only_downloads_the_part_it_listens_to() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+    let dir = std::env::temp_dir().join(format!("oxide-part-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let video = dir.join("v.mkv");
+    let inputs = ["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=128x128:r=25:d=60", "-f", "lavfi", "-i", "sine=440:d=60"];
+    let ok = std::process::Command::new("ffmpeg").args(inputs).args(["-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-c:a", "aac"]).arg(&video).status().unwrap();
+    assert!(ok.success());
+    let film = Arc::new(std::fs::read(&video).unwrap());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v.mkv", listener.local_addr().unwrap());
+    let sent = Arc::new(AtomicUsize::new(0));
+    let (data, count) = (film.clone(), sent.clone());
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let (data, count) = (data.clone(), count.clone());
+            std::thread::spawn(move || {
+                let mut head = [0; 4096];
+                let n = socket.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]).to_lowercase();
+                let from: usize = head.split("range: bytes=").nth(1).and_then(|r| r.split('-').next()).and_then(|r| r.parse().ok()).unwrap_or(0);
+                let (all, last) = (data.len(), data.len() - 1);
+                let _ = write!(socket, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{last}/{all}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n", all - from);
+                for part in data[from..].chunks(65536) {
+                    if socket.write_all(part).is_err() {
+                        break;
+                    }
+                    count.fetch_add(part.len(), Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/libmpv-2.dll");
+    let media = Media { url, ..Media::default() };
+    let began = std::time::Instant::now();
+    let spot = listen(&dll, &media, None, 50.0, 6.0, &dir.join("a.wav"), &|| false).unwrap();
+    let (took, sent) = (began.elapsed().as_secs_f64(), sent.load(Ordering::Relaxed));
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!((spot.speech.len() as i64 - 187).abs() <= 2, "{}", spot.speech.len());
+    assert!(sent < film.len() / 2, "read {sent} of {} in {took}", film.len());
+}

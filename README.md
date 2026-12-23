@@ -25,6 +25,9 @@ Oxide has fewer features, which is part of the difference.
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
 - A Sources panel in the player to switch streams while you watch
 - Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
+- Playback speed, zoom and stretch, audio delay, volume boost and night mode
+- Subtitle color, weight, outline, background and height
+- Chapters, with a skip button for chapters named intro, recap or credits
 - Subtitle delay, and automatic sync for addon subtitles. Oxide listens to a few short parts of the video and lines the subtitles up with the speech
 - Usenet streams from addons, with your own providers, a connection limit and read-ahead
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too

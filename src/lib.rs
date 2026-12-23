@@ -11,5 +11,6 @@ pub mod store;
 pub mod stream;
 pub mod subsync;
 pub mod sync;
+pub mod tune;
 pub mod usenet;
 pub mod voice;

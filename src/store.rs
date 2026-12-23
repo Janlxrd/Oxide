@@ -106,6 +106,8 @@ pub struct State {
     pub no_hover: bool,
     pub season_text: bool,
     pub no_sub_sync: bool,
+    pub tunes: HashMap<String, usize>,
+    pub time_left: bool,
     pub usenet: crate::usenet::Settings,
     pub collections: Vec<Collection>,
     pub addons: Vec<Entry>,

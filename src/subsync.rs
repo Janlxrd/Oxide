@@ -147,7 +147,6 @@ pub fn listen(dll: &Path, media: &Media, track: Option<i64>, start: f64, length:
     let (from, length, track, out) = (format!("{start:.3}"), format!("{length:.3}"), track.map_or("auto".into(), |t| t.to_string()), file.to_string_lossy());
     let options = [
         ("vo", "null"),
-        ("vid", "no"),
         ("sid", "no"),
         ("aid", track.as_str()),
         ("ao", "pcm"),

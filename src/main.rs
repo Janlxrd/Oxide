@@ -109,6 +109,11 @@ fn wire(ui: &App) {
     ui.on_pick_sub(|i| with(|c| c.pick_sub(i as i64)));
     ui.on_pick_addon_sub(|i| with(|c| c.pick_addon_sub(i as usize)));
     ui.on_shift_subs(|by| with(|c| c.shift_subtitles(by as f64)));
+    ui.on_shift_audio(|by| with(|c| c.shift_audio(by as f64)));
+    ui.on_pick_tune(|row, option| with(|c| c.pick_tune(row as usize, option as usize)));
+    ui.on_pick_chapter(|i| with(|c| c.pick_chapter(i as usize)));
+    ui.on_skip_part_now(|| with(Core::skip_part));
+    ui.on_flip_clock(|| with(|c| c.flip_clock()));
     ui.on_sync_to_audio(|| with(|c| c.sync_subtitles(true)));
     ui.on_controls_moved(|| with(|c| c.place_subtitles()));
     ui.on_next_episode(|| with(Core::next_episode));

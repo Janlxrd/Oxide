@@ -146,3 +146,21 @@ fn a_torrent_download_steps_aside_while_the_same_torrent_plays() {
     drop(engine);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_player_accepts_every_choice() {
+    use nuvio::tune::{TUNES, settings};
+    let mut all = 0;
+    for t in TUNES {
+        for i in 0..t.options.len() {
+            for (key, value) in settings(&[(t.key.to_string(), i)].into()) {
+                let mpv = Mpv::open_with(&runtime("libmpv-2.dll"), &[("vo", "null"), ("ao", "null"), (key, &value)]).unwrap();
+                let got = mpv.get(key).unwrap_or_default();
+                let same = got.parse::<f64>().ok().zip(value.parse::<f64>().ok()).map_or(got == value || got == value.replace('#', "#FF"), |(a, b)| (a - b).abs() < 0.01);
+                assert!(same || (key == "af" && got.contains("lavfi") == value.contains("lavfi")), "{key}: sent {value}, got {got}");
+                all += 1;
+            }
+        }
+    }
+    assert!(all > 100);
+}

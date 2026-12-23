@@ -1,11 +1,12 @@
 use crate::core::{Core, Target, now_ms, post};
-use crate::{App, Page, TrackRow};
+use crate::{App, Page, TrackRow, TuneRow};
 use anyhow::{Result, anyhow};
 use nuvio::engine::Engine;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
 use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle, next_match};
 use nuvio::subsync::{self, Fit};
+use nuvio::tune::{self, TUNES};
 use nuvio::usenet::Usenet;
 use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
@@ -40,6 +41,8 @@ pub struct Session {
     media: Media,
     delay: f64,
     speed: f64,
+    audio_delay: f64,
+    chapter: Option<usize>,
     listening: Arc<AtomicBool>,
     id: u64,
     saved_at: i64,
@@ -169,7 +172,7 @@ impl Core {
             let mpv = Mpv::open(&dll)?;
             let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
             MPV.set(Some(mpv));
-            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
+            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
         }
         Ok(self.player.as_mut().unwrap())
     }
@@ -216,6 +219,8 @@ impl Core {
         keep_awake(true);
         ACTIVE.set(true);
         self.time_subtitles(0.0, 1.0);
+        self.shift_audio(0.0);
+        self.show_chapter(None);
         self.load_subtitles(id, stream.subtitles.clone());
         match stream.source.clone() {
             Source::Torrent { hash, file_idx, trackers } => {
@@ -275,12 +280,14 @@ impl Core {
     }
 
     pub fn flush_media(&mut self) {
-        let (volume, size) = (self.state.volume, self.state.sub_size);
+        let (volume, size, tunes) = (self.state.volume, self.state.sub_size, tune::settings(&self.state.tunes));
+        self.show_tunes();
         let Some(s) = self.player.as_mut() else { return };
         if let Some(m) = s.pending.take() {
             s.remote.send(Command::Volume(volume));
             s.remote.send(Command::SubtitleSize(size));
             s.media = m.clone();
+            s.remote.send(Command::Tune(tunes));
             s.remote.send(Command::Load(m));
         }
         self.place_subtitles();
@@ -304,7 +311,7 @@ impl Core {
         let Some(s) = self.player.as_mut() else { return };
         let id = s.id;
         let before = std::mem::replace(&mut s.snapshot, now.clone());
-        let addon = s.picked_subtitle.is_some();
+        let (addon, chapter) = (s.picked_subtitle.is_some(), s.chapter);
         if let Some(e) = now.error {
             return self.playback_failed(id, e);
         }
@@ -316,7 +323,11 @@ impl Core {
         self.ui.set_position(now.position as f32);
         self.ui.set_duration(now.duration as f32);
         self.ui.set_cached(now.cached_until as f32);
-        self.ui.set_clock(format!("{} / {}", time(now.position), time(now.duration)).into());
+        self.show_clock(now.position, now.duration);
+        let at = now.chapters.iter().rposition(|c| c.0 <= now.position + 0.05);
+        if at != chapter || before.chapters != now.chapters {
+            self.show_chapter(at);
+        }
         if before.tracks != now.tracks {
             let rows = |kind: &str| ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == kind && !t.external).map(|t| TrackRow { id: t.id as i32, label: t.label.as_str().into(), selected: t.selected }).collect::<Vec<_>>()));
             self.ui.set_audio(rows("audio"));
@@ -508,6 +519,68 @@ impl Core {
         if direct && !self.state.no_sub_sync {
             self.sync_subtitles(false);
         }
+    }
+
+    pub fn shift_audio(&mut self, by: f64) {
+        let Some(s) = self.player.as_mut() else { return };
+        s.audio_delay = if by == 0.0 { 0.0 } else { (s.audio_delay + by).clamp(-60.0, 60.0) };
+        s.remote.send(Command::AudioDelay(s.audio_delay));
+        self.ui.set_audio_delay(format!("{:+.1} s", s.audio_delay).into());
+    }
+
+    fn show_clock(&self, at: f64, duration: f64) {
+        let right = if self.state.time_left { format!("-{}", time(duration - at)) } else { time(duration) };
+        self.ui.set_clock(format!("{} / {right}", time(at)).into());
+    }
+
+    pub fn flip_clock(&mut self) {
+        self.change(|s| s.time_left = !s.time_left);
+        if let Some(s) = &self.player {
+            self.show_clock(s.snapshot.position, s.snapshot.duration);
+        }
+    }
+
+    fn show_chapter(&mut self, at: Option<usize>) {
+        let Some(s) = self.player.as_mut() else { return };
+        s.chapter = at;
+        let all = &s.snapshot.chapters;
+        let rows: Vec<TrackRow> = all.iter().enumerate().map(|(i, c)| TrackRow { id: i as i32, label: format!("{}  {}", time(c.0), c.1).into(), selected: at == Some(i) }).collect();
+        let skip = at.filter(|i| *i + 1 < all.len()).and_then(|i| tune::part_to_skip(&all[i].1)).unwrap_or_default();
+        self.ui.set_chapters(ModelRc::new(VecModel::from(rows)));
+        self.ui.set_skip_part(skip.into());
+    }
+
+    pub fn pick_chapter(&mut self, i: usize) {
+        if let Some(to) = self.player.as_ref().and_then(|s| s.snapshot.chapters.get(i)).map(|c| c.0) {
+            self.seek(to);
+        }
+    }
+
+    pub fn skip_part(&mut self) {
+        if let Some(at) = self.player.as_ref().and_then(|s| s.chapter) {
+            self.pick_chapter(at + 1);
+        }
+    }
+
+    pub fn show_tunes(&self) {
+        let rows: Vec<TuneRow> = TUNES
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let names: Vec<slint::SharedString> = t.options.iter().map(|o| o.0.into()).collect();
+                TuneRow { id: i as i32, panel: t.panel, title: t.title.into(), options: ModelRc::new(VecModel::from(names)), picked: tune::chosen(t, &self.state.tunes) as i32 }
+            })
+            .collect();
+        self.ui.set_tunes(ModelRc::new(VecModel::from(rows)));
+    }
+
+    pub fn pick_tune(&mut self, row: usize, option: usize) {
+        let Some(t) = TUNES.get(row) else { return };
+        self.change(|s| {
+            s.tunes.insert(t.key.into(), option);
+        });
+        self.send(Command::Tune(tune::settings(&self.state.tunes)));
+        self.show_tunes();
     }
 
     fn time_subtitles(&mut self, delay: f64, speed: f64) {

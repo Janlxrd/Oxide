@@ -93,6 +93,8 @@ pub enum Command {
     AddSubtitle(String, String),
     SubtitleSize(i64),
     SubtitleTiming(f64, f64),
+    AudioDelay(f64),
+    Tune(Vec<(&'static str, String)>),
     SubtitlePosition(i64),
     Quit,
 }
@@ -117,6 +119,7 @@ pub struct Snapshot {
     pub cached_until: f64,
     pub size: f64,
     pub tracks: Vec<Track>,
+    pub chapters: Vec<(f64, String)>,
     pub error: Option<String>,
 }
 
@@ -135,6 +138,12 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
             Some(Track { id, kind, label: if parts.is_empty() { format!("Track {id}") } else { parts.join(" · ") }, selected: crate::json::flag(t, "selected"), external: crate::json::flag(t, "external") })
         })
         .collect()
+}
+
+pub fn parse_chapters(json: &str) -> Vec<(f64, String)> {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    let all = v.as_array().into_iter().flatten().enumerate();
+    all.map(|(i, c)| (c["time"].as_f64().unwrap_or(0.0), crate::json::text(c, "title").unwrap_or_else(|| format!("Chapter {}", i + 1)))).collect()
 }
 
 impl Mpv {
@@ -250,10 +259,14 @@ impl Mpv {
 
     pub fn play_through(&self, m: &Media, stop: &dyn Fn() -> bool) -> Result<()> {
         self.request(m)?;
-        let end = Instant::now() + Duration::from_secs(45);
+        let mut end = Instant::now() + Duration::from_secs(20);
         while Instant::now() < end && !stop() {
             unsafe {
                 let event = &*(self.api.wait_event)(self.raw, 0.1);
+                if event.id == 21 {
+                    self.set("vid", "no");
+                    end = Instant::now() + Duration::from_secs(45);
+                }
                 if event.id == 7 {
                     let end = &*(event.data as *const EndFile);
                     if end.reason == 4 {
@@ -330,6 +343,14 @@ impl Mpv {
                         self.set("sub-speed", &format!("{speed:.6}"));
                         Ok(())
                     }
+                    Command::AudioDelay(delay) => {
+                        self.set("audio-delay", &format!("{delay:.3}"));
+                        Ok(())
+                    }
+                    Command::Tune(all) => {
+                        all.iter().for_each(|(k, v)| self.set(k, v));
+                        Ok(())
+                    }
                     Command::SubtitlePosition(at) => {
                         self.set("sub-pos", &at.to_string());
                         Ok(())
@@ -370,6 +391,7 @@ impl Mpv {
                 duration: self.number("duration"),
                 cached_until: self.number("demuxer-cache-time"),
                 size: self.number("file-size"),
+                chapters: if loaded { parse_chapters(&self.get("chapter-list").unwrap_or_default()) } else { vec![] },
                 tracks: if loaded { parse_tracks(&self.get("track-list").unwrap_or_default()) } else { vec![] },
                 error: error.clone(),
             };
