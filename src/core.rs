@@ -1,10 +1,11 @@
-use crate::{AddonRow, App, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, StreamRow, Tag, folder, offline, playback};
+use crate::{AddonRow, App, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, StreamRow, Tag, folder, offline, playback};
 use anyhow::{Result, anyhow};
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
 use nuvio::collections::Collection;
 use nuvio::engine::Engine;
 use nuvio::images::{Images, Pixels, blurred, cache_name};
 use nuvio::import;
+use nuvio::seasons::{self, Posters};
 use nuvio::store::{Change, Entry, Progress, State, secret, set_secret};
 use nuvio::stream::{Source, Stream, Subtitle};
 use nuvio::sync::{Account, Profile, Pulled, SignInNeeded, server};
@@ -91,6 +92,7 @@ pub enum Slot {
     Feed(Which, String, usize),
     Grid(u64, usize),
     Episode(u64, usize),
+    Season(u64, i64),
     Backdrop(u64),
     Logo(u64),
     Menu(u64),
@@ -168,6 +170,8 @@ pub struct Core {
     metas: HashMap<String, Rc<Meta>>,
     detail: Option<Meta>,
     seasons: Vec<i64>,
+    season_posters: Posters,
+    season_rows: Rc<VecModel<Season>>,
     episodes: Rc<VecModel<Episode>>,
     pub target: Option<Target>,
     pub listed: Option<Target>,
@@ -364,6 +368,8 @@ impl Core {
             metas: HashMap::new(),
             detail: None,
             seasons: vec![],
+            season_posters: Posters::new(),
+            season_rows: Default::default(),
             episodes: Rc::new(VecModel::default()),
             target: None,
             listed: None,
@@ -385,6 +391,7 @@ impl Core {
         core.ui.set_grid(ModelRc::from(core.grid.clone()));
         core.ui.set_library(ModelRc::from(core.library.rows.clone()));
         core.ui.set_episodes(ModelRc::from(core.episodes.clone()));
+        core.ui.set_seasons(ModelRc::from(core.season_rows.clone()));
         CORE.with(|c| *c.borrow_mut() = Some(core));
         Ok(())
     }
@@ -600,6 +607,15 @@ impl Core {
                     row.image = picture(p);
                     row.ready = true;
                     self.episodes.set_row_data(i, row);
+                }
+            }
+            Slot::Season(id, season) if id == self.detail_gen => {
+                if let Some(i) = self.seasons.iter().position(|s| *s == season)
+                    && let Some(mut row) = self.season_rows.row_data(i)
+                {
+                    row.image = picture(p);
+                    row.ready = true;
+                    self.season_rows.set_row_data(i, row);
                 }
             }
             Slot::Backdrop(id) if id == self.detail_gen => {
@@ -1152,12 +1168,15 @@ impl Core {
             let known = self.home.lines.iter().chain(&self.results.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library).find(|m| m.id == id);
             known.cloned().unwrap_or_else(|| Meta { id: id.into(), kind: kind.into(), name: title.into(), ..Default::default() })
         }));
+        self.season_posters = read_cache(&self.dir, &format!("seasons:{id}")).unwrap_or_default();
         self.go(Page::Details);
         self.prepare_details(true, ready);
+        let (http, key) = (self.http.clone(), self.folder.key.clone());
         let (client, manifests, dir) = (self.client.clone(), self.state.manifests(), self.dir.clone());
         let (kind, id) = (kind.to_string(), id.to_string());
         self.rt.spawn(async move {
             let got = find_meta(&client, &manifests, &dir, &kind, &id).await;
+            let bare = got.as_ref().is_ok_and(|m| !m.videos.is_empty() && m.season_posters.is_empty());
             post(move |c| {
                 if c.detail_gen != generation {
                     return;
@@ -1178,6 +1197,17 @@ impl Core {
                     Err(_) => {}
                 }
             });
+            if !bare {
+                return;
+            }
+            let Ok(posters) = seasons::find(&http, &folder::tmdb_server(), key.as_deref(), &id).await else { return };
+            write_cache(&dir, &format!("seasons:{id}"), &posters);
+            post(move |c| {
+                if c.detail_gen == generation && c.season_posters != posters {
+                    c.season_posters = posters;
+                    c.show_season_row();
+                }
+            });
         });
     }
 
@@ -1189,8 +1219,7 @@ impl Core {
                 self.seasons.push(v.season);
             }
         }
-        let names: Vec<SharedString> = self.seasons.iter().map(|s| season_name(*s).into()).collect();
-        self.ui.set_seasons(ModelRc::new(VecModel::from(names)));
+        self.show_season_row();
         let season = self.next_up().and_then(|v| self.seasons.iter().position(|s| *s == v.season)).unwrap_or(0);
         let season = if reset_season { season } else { (self.ui.get_season() as usize).min(self.seasons.len().saturating_sub(1)) };
         self.image(meta.background.as_ref().or(meta.poster.as_ref()), SCREEN, Slot::Backdrop(self.detail_gen));
@@ -1261,6 +1290,26 @@ impl Core {
         let p = self.state.progress.get(&v.id);
         let done = self.state.is_watched(id, v.season, v.episode) || p.is_some_and(Progress::finished);
         (done, p.filter(|p| !p.finished()).map_or(0.0, Progress::fraction))
+    }
+
+    fn show_season_row(&self) {
+        let Some(meta) = &self.detail else { return };
+        self.season_rows.set_vec(self.seasons.iter().map(|s| Season { label: season_name(*s).into(), ..Default::default() }).collect::<Vec<_>>());
+        let posters = if meta.season_posters.is_empty() { &self.season_posters } else { &meta.season_posters };
+        let any = self.seasons.iter().any(|s| posters.contains_key(s));
+        self.ui.set_season_posters(any);
+        self.ui.set_season_text(self.state.season_text);
+        if any {
+            for s in &self.seasons {
+                self.first_image([posters.get(s), meta.poster.as_ref(), meta.background.as_ref()].into_iter().flatten().cloned().collect(), POSTER, Slot::Season(self.detail_gen, *s));
+            }
+        }
+    }
+
+    pub fn toggle_season_view(&mut self) {
+        self.state.season_text = !self.state.season_text;
+        self.save();
+        self.ui.set_season_text(self.state.season_text);
     }
 
     pub fn show_season(&mut self, index: usize) {

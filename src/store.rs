@@ -97,6 +97,7 @@ pub struct State {
     pub rows: Vec<(String, bool, String)>,
     pub hide_type: bool,
     pub no_hover: bool,
+    pub season_text: bool,
     pub usenet: crate::usenet::Settings,
     pub collections: Vec<Collection>,
     pub addons: Vec<Entry>,

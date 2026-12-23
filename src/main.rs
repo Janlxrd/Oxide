@@ -53,6 +53,7 @@ fn wire(ui: &App) {
     ui.on_search(|q| with(|c| c.search(q.trim())));
     ui.on_play_details(|| with(Core::play_details));
     ui.on_toggle_library(|| with(Core::toggle_library));
+    ui.on_toggle_season_view(|| with(|c| c.toggle_season_view()));
     ui.on_pick_season(|i| with(|c| c.show_season(i as usize)));
     ui.on_play_episode(|id| with(|c| c.play_episode(&id)));
     ui.on_pick_stream(|i| with(|c| c.pick_stream(i as usize)));

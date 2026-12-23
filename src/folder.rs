@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 const NO_KEY: &str = "This list comes from TMDB. Add your TMDB API key in Settings, under Addons.";
 
-fn tmdb_server() -> String {
+pub fn tmdb_server() -> String {
     std::env::var("NUVIO_RS_TMDB").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| "https://api.themoviedb.org/3".into())
 }
 

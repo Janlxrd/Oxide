@@ -20,6 +20,7 @@ Oxide has fewer features, which is part of the difference.
 
 - Home with Continue Watching and your addon catalogs, search, details, and library
 - Your Nuvio collections on Home, in the order you set in Nuvio
+- Season posters on series pages, with a switch to a plain list
 - A preview card when you rest the mouse on a poster
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
 - A Sources panel in the player to switch streams while you watch
@@ -68,5 +69,6 @@ To build the installer, put the release files in `dist` and compile `installer.i
 - [mpv](https://github.com/mpv-player/mpv): video playback. Releases include libmpv v0.40.0-465-gf6c116491.
 - [nuvio-usenet-engine](https://github.com/NuvioMedia/nuvio-usenet-engine) (GPL-3.0): Usenet playback. Releases include its `usenet-desktop-7aa1cabcf859a259` build, with notices in `licenses/usenet`.
 - [Slint](https://github.com/slint-ui/slint): the interface toolkit
+- [TVmaze](https://www.tvmaze.com) (CC BY-SA): season posters when no TMDB key is set
 
 Licensed under [GPL-3.0](LICENSE).

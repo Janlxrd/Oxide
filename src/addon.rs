@@ -1,4 +1,5 @@
 use crate::json::{flag, int, list, text, texts};
+use crate::seasons::{Posters, from_addon};
 use crate::stream::{Stream, Subtitle};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,8 @@ pub struct Meta {
     pub genres: Vec<String>,
     pub cast: Vec<String>,
     pub videos: Vec<Video>,
+    #[serde(default)]
+    pub season_posters: Posters,
 }
 
 pub fn normalize_url(input: &str) -> String {
@@ -213,6 +216,7 @@ impl Meta {
             runtime: text(v, "runtime"),
             genres,
             cast: texts(v, "cast"),
+            season_posters: from_addon(v, &videos),
             videos,
         })
     }

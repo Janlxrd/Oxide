@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, StreamRow, Tag, DownloadRow, TrackRow, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
+export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
 
 component Big inherits Text {
     color: Theme.text;
@@ -290,7 +290,9 @@ export component App inherits Window {
     in property <bool> has-backdrop;
     in property <image> logo;
     in property <bool> has-logo;
-    in property <[string]> seasons;
+    in property <[Season]> seasons;
+    in property <bool> season-posters;
+    in property <bool> season-text;
     in property <int> season;
     in property <[Episode]> episodes;
     in property <int> episode-start;
@@ -377,6 +379,7 @@ export component App inherits Window {
     callback play-details;
     callback toggle-library;
     callback pick-season(int);
+    callback toggle-season-view();
     callback play-episode(string);
     callback pick-stream(int);
     callback pick-addon(int);
@@ -686,7 +689,7 @@ export component App inherits Window {
                         Panel {
                             Setting {
                                 icon: @image-url("img/link.svg"); title: "TMDB API key"; last: true;
-                                detail: (tmdb-saved ? "Saved. " : "") + "Collections need this to show lists from TMDB. Oxide uses the TMDB API but is not endorsed or certified by TMDB.";
+                                detail: (tmdb-saved ? "Saved. " : "") + "Collections need this to show lists from TMDB. Without it, season posters come from TVmaze. Oxide uses the TMDB API but is not endorsed or certified by TMDB.";
                                 Mid { key := Field { width: 220 * Theme.u; password: true; placeholder: tmdb-saved ? "Replace key" : "Paste your key"; accepted(t) => { root.set-tmdb-key(t); self.text = ""; } } }
                                 Mid { Btn { text: tmdb-saved && key.text == "" ? "Remove" : "Save"; enabled: tmdb-saved || key.text != ""; clicked => { root.set-tmdb-key(key.text); key.text = ""; } } }
                             }
@@ -767,8 +770,40 @@ export component App inherits Window {
                 width: parent.visible-width;
                 spacing: 18 * Theme.u;
                 alignment: start;
-                if seasons.length > 0 : HorizontalLayout { padding-left: pad; Text { text: "Seasons"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; } }
-                if seasons.length > 0 : Flickable {
+                if seasons.length > 0 : HorizontalLayout {
+                    padding-left: pad;
+                    spacing: 12 * Theme.u;
+                    alignment: start;
+                    Text { text: "Seasons"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; }
+                    if season-posters : VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: view.preferred-width + 20 * Theme.u;
+                            height: 30 * Theme.u;
+                            border-radius: 8 * Theme.u;
+                            border-width: 1 * Theme.u;
+                            border-color: #ffffff33;
+                            background: look.has-hover ? Theme.card : Theme.raised;
+                            view := Text { text: season-text ? "Text" : "Posters"; color: Theme.dim; font-size: 14.5 * Theme.u; font-weight: 600; }
+                            look := TouchArea { mouse-cursor: pointer; clicked => { root.toggle-season-view(); } }
+                        }
+                    }
+                }
+                if season-posters && !season-text : over := TouchArea {
+                    height: 240 * Theme.u;
+                    property <length> step: 160 * Theme.u;
+                    property <length> least: min(0px, row.width - row.content-width);
+                    row := Flickable {
+                        content-width: seasons.length * step - 20 * Theme.u + 2 * pad;
+                        property <int> current: season;
+                        changed current => { self.scroll-to({ x: min(-least, current * step), y: 0px }, ScrollBehavior.smooth); }
+                        init => { self.content-x = max(least, -season * step); }
+                        for s[i] in seasons : SeasonCard { x: pad + i * step; y: 0; data: s; active: i == season; clicked => { root.pick-season(i); } menu => { Menu.w = 0; Menu.season(i); } }
+                    }
+                    if over.has-hover && row.content-x < -1px : Round { x: 10 * Theme.u; y: 105 * Theme.u - self.height / 2; background: #1a1a1af0; icon: @image-url("img/left.svg"); clicked => { row.scroll-to({ x: max(0px, -row.content-x - row.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
+                    if over.has-hover && row.content-x > least + 1px : Round { x: parent.width - 58 * Theme.u; y: 105 * Theme.u - self.height / 2; background: #1a1a1af0; icon: @image-url("img/right.svg"); clicked => { row.scroll-to({ x: min(-least, -row.content-x + row.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
+                }
+                if seasons.length > 0 && (season-text || !season-posters) : Flickable {
                     width: page-scroll.visible-width;
                     height: 36 * Theme.u;
                     content-width: max(self.width, chips.preferred-width + 2 * pad);
@@ -776,7 +811,7 @@ export component App inherits Window {
                         x: pad;
                         width: self.preferred-width;
                         spacing: 10 * Theme.u;
-                        for s[i] in seasons : Chip { text: s; active: i == season; clicked => { root.pick-season(i); } menu => { Menu.w = 0; Menu.season(i); } }
+                        for s[i] in seasons : Chip { text: s.label; active: i == season; clicked => { root.pick-season(i); } menu => { Menu.w = 0; Menu.season(i); } }
                     }
                 }
                 if episodes.length > 0 : hover := TouchArea {

@@ -6,6 +6,7 @@ pub mod images;
 pub mod import;
 pub mod json;
 pub mod player;
+pub mod seasons;
 pub mod store;
 pub mod stream;
 pub mod sync;

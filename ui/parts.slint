@@ -3,6 +3,7 @@ import { ListView, ScrollView } from "std-widgets.slint";
 export struct Poster { id: string, kind: string, title: string, note: string, over: string, tag: string, image: image, ready: bool, progress: float, watched: bool, w: float, h: float }
 export struct FeedRow { title: string, status: string, more: bool, wide: bool, loading: bool, tall: float, long: float, items: [Poster] }
 export struct Episode { id: string, label: string, title: string, overview: string, date: string, image: image, ready: bool, watched: bool, progress: float }
+export struct Season { label: string, image: image, ready: bool }
 export struct Tag { label: string, color: color }
 export struct StreamRow { index: int, group: string, name: string, detail: string, tags: [Tag], playing: bool }
 export struct DownloadRow { id: string, header: string, action: string, title: string, subtitle: string, note: string, failed: bool, active: bool, progress: float, button: string, wide: bool, image: image, ready: bool }
@@ -160,6 +161,35 @@ export component Chip inherits Rectangle {
     border-radius: 14 * Theme.u;
     background: active ? Theme.accent : a.has-hover ? #302a2c : #1c1819;
     t := Text { text: root.text; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; }
+    a := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu(); } }
+    }
+}
+
+export component SeasonCard inherits Rectangle {
+    in property <Season> data;
+    in property <bool> active;
+    callback clicked;
+    callback menu;
+    width: 140 * Theme.u;
+    height: 240 * Theme.u;
+    Rectangle {
+        y: 0;
+        height: 210 * Theme.u;
+        border-radius: 16 * Theme.u;
+        clip: true;
+        background: Theme.raised;
+        if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        if !data.ready : Text { width: parent.width - 24 * Theme.u; text: data.label; color: Theme.dim; font-size: 14 * Theme.u; font-weight: 600; wrap: word-wrap; horizontal-alignment: center; }
+        Rectangle {
+            border-radius: parent.border-radius;
+            border-width: active ? 2 * Theme.u : 1 * Theme.u;
+            border-color: active ? Theme.accent : a.has-hover ? #ffffff4d : #ffffff1a;
+        }
+    }
+    Text { y: 218 * Theme.u; width: 100%; text: data.label; color: active ? Theme.text : Theme.dim; font-size: 16 * Theme.u; font-weight: active ? 700 : 600; horizontal-alignment: center; overflow: elide; }
     a := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
