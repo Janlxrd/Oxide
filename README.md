@@ -53,7 +53,7 @@ Oxide does not host or provide any content. What you see depends on the addons y
 
 ## Install
 
-Download `Oxide-Setup.exe` from [Releases](https://github.com/Janlxrd/Oxide/releases/latest) and run it. It installs for your Windows account only, so it doesn't need admin rights. Oxide asks GitHub for a newer version when it starts and shows an Update button. You can also run the newer setup file yourself.
+Download `Oxide-Setup.exe` from [Releases](https://github.com/janiqwa/Oxide/releases/latest) and run it. It installs for your Windows account only, so it doesn't need admin rights. Oxide asks GitHub for a newer version when it starts and shows an Update button. You can also run the newer setup file yourself.
 
 If you don't want to install anything, download the zip instead, extract it, and run `Oxide.exe`. Keep the DLL files next to it.
 

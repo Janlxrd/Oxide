@@ -4,7 +4,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-const REPO: &str = "https://github.com/Janlxrd/Oxide/releases/";
+const FEED: &str = "https://api.github.com/repositories/1507903879/releases/latest";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Update {
@@ -21,7 +21,12 @@ fn number(version: &str) -> Option<Vec<u32>> {
 }
 
 fn feed() -> String {
-    std::env::var("NUVIO_RS_UPDATES").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| "https://api.github.com/repos/Janlxrd/Oxide/releases/latest".into())
+    std::env::var("NUVIO_RS_UPDATES").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| FEED.into())
+}
+
+fn page(setup: &str, version: &str) -> Option<String> {
+    let (owner, rest) = setup.strip_prefix("https://github.com/")?.split_once('/')?;
+    rest.starts_with("Oxide/releases/download/").then(|| format!("https://github.com/{owner}/Oxide/releases/tag/v{version}"))
 }
 
 pub fn newer(release: &Value, current: &str) -> Option<Update> {
@@ -30,11 +35,12 @@ pub fn newer(release: &Value, current: &str) -> Option<Update> {
         return None;
     }
     let setup = list(release, "assets").iter().find(|a| text(a, "name").as_deref() == Some("Oxide-Setup.exe"))?;
-    let url = text(setup, "browser_download_url").filter(|u| u.starts_with(REPO))?;
+    let url = text(setup, "browser_download_url")?;
+    let page = page(&url, &version)?;
     let sha256 = text(setup, "digest")?.strip_prefix("sha256:")?.to_lowercase();
     let notes = text(release, "body").unwrap_or_default().lines().map(|l| l.trim_start_matches('#').trim_start()).collect::<Vec<_>>().join("\n").replace("**", "").replace('`', "");
     let size = setup["size"].as_u64().unwrap_or(0);
-    Some(Update { notes, size, page: format!("{REPO}tag/v{version}"), version, url, sha256 })
+    Some(Update { notes, size, page, version, url, sha256 })
 }
 
 pub async fn check(http: &reqwest::Client, current: &str) -> Result<Option<Update>> {
@@ -75,8 +81,10 @@ mod tests {
 
     #[test]
     fn only_offers_newer_versions_from_our_page() {
-        let ours = format!("{REPO}download/v0.10.0/Oxide-Setup.exe");
-        assert_eq!(newer(&release("v0.10.0", &ours), "0.9.1").unwrap().version, "0.10.0");
+        let ours = "https://github.com/renamed/Oxide/releases/download/v0.10.0/Oxide-Setup.exe".to_string();
+        let found = newer(&release("v0.10.0", &ours), "0.9.1").unwrap();
+        assert_eq!((found.version.as_str(), found.page.as_str()), ("0.10.0", "https://github.com/renamed/Oxide/releases/tag/v0.10.0"));
+        assert_eq!(newer(&release("v0.10.0", "https://github.com/renamed/Other/releases/download/v0.10.0/Oxide-Setup.exe"), "0.9.0"), None);
         assert_eq!(newer(&release("v0.10.0", &ours), "0.10.0"), None);
         assert_eq!(newer(&release("v0.10.0", &ours), "1.0.0"), None);
         assert_eq!(newer(&release("v0.10.0", "https://example.com/Oxide-Setup.exe"), "0.9.0"), None);
