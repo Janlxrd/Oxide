@@ -234,8 +234,28 @@ fn hex(color: &str) -> Color {
     Color::from_argb_encoded(0xff00_0000 | n)
 }
 
+async fn save_backup(account: &Account, profile: i64, folder: &Path) -> Result<()> {
+    let data = account.backup(profile).await?;
+    std::fs::create_dir_all(folder)?;
+    Ok(std::fs::write(folder.join(format!("profile-{profile}-{}.json", now_ms())), serde_json::to_vec_pretty(&data)?)?)
+}
+
+fn ago(at: i64) -> String {
+    let minutes = (now_ms() - at) / 60_000;
+    match minutes {
+        ..1 => "Just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        60..1440 => format!("{} h ago", minutes / 60),
+        _ => pretty_date(&day(at)).unwrap_or_default(),
+    }
+}
+
 fn today() -> String {
-    let days = now_ms() / 86_400_000 + 719_468;
+    day(now_ms())
+}
+
+fn day(ms: i64) -> String {
+    let days = ms / 86_400_000 + 719_468;
     let era = days / 146_097;
     let doe = days - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -1772,6 +1792,8 @@ impl Core {
         self.ui.set_volume(s.volume as f32);
         self.ui.set_signed_in(s.email.is_some());
         self.ui.set_two_way(s.two_way);
+        let backups: Vec<SharedString> = self.backups().iter().map(|b| ago(b.0).into()).collect();
+        self.ui.set_backups(ModelRc::new(VecModel::from(backups)));
         self.ui.set_tmdb_saved(self.folder.key.is_some());
         self.ui.set_account(s.email.clone().unwrap_or_default().into());
         let names: Vec<SharedString> = self.profiles.iter().map(|p| p.name.as_str().into()).collect();
@@ -1852,7 +1874,9 @@ impl Core {
                     let name = m.name.clone();
                     c.state.addons_removed.remove(&url);
                     c.state.addons.push(Entry { url, enabled: true, manifest: Some(m), local: true });
+                    c.state.queue_addon(c.state.addons.len() - 1);
                     c.change(|_| {});
+                    c.flush();
                     c.rebuild_home();
                     c.toast(format!("Added {name}"));
                 }
@@ -1865,8 +1889,10 @@ impl Core {
         self.change(|s| {
             if let Some(a) = s.addons.get_mut(i) {
                 a.enabled = !a.enabled;
+                s.queue_addon(i);
             }
         });
+        self.flush();
         self.rebuild_home();
     }
 
@@ -1876,8 +1902,10 @@ impl Core {
         }
         self.change(|s| {
             let a = s.addons.remove(i);
+            s.queue(Change::DropAddon { url: a.url.clone() });
             s.addons_removed.insert(a.url);
         });
+        self.flush();
         self.rebuild_home();
     }
 
@@ -1906,6 +1934,9 @@ impl Core {
             self.set_tmdb_key(&key);
         }
         if !data.addons.is_empty() {
+            if from_server {
+                self.state.follow_addons(&data.addons);
+            }
             self.state.set_addons(data.addons);
         }
         if from_server {
@@ -2093,20 +2124,32 @@ impl Core {
     pub fn flush(&mut self) {
         let Some(account) = self.account.clone() else { return };
         let profile = self.state.profile;
+        if self.profiles.iter().any(|p| p.index == profile && p.primary_addons) {
+            self.state.outbox.retain(|c| !c.is_addon());
+        }
         if !self.state.two_way || self.state.outbox.is_empty() || self.flushing || self.syncing || self.synced != Some(profile) {
             return;
         }
         self.flushing = true;
         self.flushed_at = now_ms();
         let (changes, client) = (self.state.outbox.clone(), self.client_id.clone());
+        let folder = (!self.state.full_backup && changes.iter().any(Change::is_addon)).then(|| self.dir.join("backups"));
         self.rt.spawn(async move {
-            let got = account.push(profile, &client, &changes).await;
+            let got = async {
+                if let Some(folder) = &folder {
+                    save_backup(&account, profile, folder).await?;
+                }
+                account.push(profile, &client, &changes).await
+            }
+            .await;
             post(move |c| {
                 c.flushing = false;
                 match got {
                     Ok(()) if c.state.profile == profile => {
+                        c.state.full_backup |= folder.is_some();
                         c.state.settle(&changes);
                         c.save();
+                        c.flush();
                     }
                     Ok(()) => {}
                     Err(e) => c.sync_failed(e.context("Couldn't send your changes. They're saved and will be sent on the next sync.")),
@@ -2135,24 +2178,96 @@ impl Core {
         let folder = self.dir.join("backups");
         self.ui.set_busy(true);
         self.rt.spawn(async move {
-            let got = async {
-                let data = account.backup(profile).await?;
-                std::fs::create_dir_all(&folder)?;
-                std::fs::write(folder.join(format!("profile-{profile}-{}.json", now_ms())), serde_json::to_vec_pretty(&data)?)?;
-                Ok::<_, anyhow::Error>(())
-            }
-            .await;
+            let got = save_backup(&account, profile, &folder).await;
             post(move |c| {
                 c.ui.set_busy(false);
                 match got {
                     Ok(()) if c.state.profile == profile && !c.state.keep_off => {
-                        c.change(|s| s.two_way = true);
+                        c.change(|s| {
+                            s.two_way = true;
+                            s.full_backup = true;
+                        });
                         c.toast("Backup saved. Changes on this profile now go to Nuvio.");
                     }
                     Ok(()) => {}
                     Err(e) => {
                         c.show_settings();
                         c.toast(format!("Backup failed, so this stays off: {e}"));
+                    }
+                }
+            });
+        });
+    }
+
+    fn backups(&self) -> Vec<(i64, PathBuf)> {
+        let start = format!("profile-{}-", self.state.profile);
+        let mut found: Vec<(i64, PathBuf)> = std::fs::read_dir(self.dir.join("backups"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|f| Some((f.file_name().to_str()?.strip_prefix(&start)?.strip_suffix(".json")?.parse().ok()?, f.path())))
+            .collect();
+        found.sort_by_key(|b| std::cmp::Reverse(b.0));
+        found
+    }
+
+    pub fn back_up(&mut self) {
+        let profile = self.state.profile;
+        let Some(account) = self.account.clone().filter(|_| self.synced == Some(profile)) else { return self.toast("Sync first, then try again.") };
+        let folder = self.dir.join("backups");
+        self.ui.set_busy(true);
+        self.rt.spawn(async move {
+            let got = save_backup(&account, profile, &folder).await;
+            post(move |c| {
+                c.ui.set_busy(false);
+                c.show_settings();
+                c.toast(match got {
+                    Ok(()) => "Backup saved".to_string(),
+                    Err(e) => format!("Backup failed: {e}"),
+                });
+            });
+        });
+    }
+
+    pub fn restore_backup(&mut self, i: usize) {
+        let index = self.state.profile;
+        let Some((_, file)) = self.backups().into_iter().nth(i) else { return };
+        let profile = self.profiles.iter().find(|p| p.index == index).cloned();
+        let (Some(account), Some(profile)) = (self.account.clone().filter(|_| self.synced == Some(index)), profile) else {
+            return self.toast("Sync first, then try again.");
+        };
+        if self.flushing || self.syncing {
+            return self.toast("Wait for the sync to finish, then try again.");
+        }
+        self.flushing = true;
+        self.ui.set_busy(true);
+        let (client, folder) = (self.client_id.clone(), self.dir.join("backups"));
+        self.rt.spawn(async move {
+            let got = async {
+                let saved = serde_json::from_slice(&std::fs::read(&file)?)?;
+                save_backup(&account, index, &folder).await?;
+                account.restore(&profile, &client, &saved).await
+            }
+            .await;
+            post(move |c| {
+                c.flushing = false;
+                c.ui.set_busy(false);
+                match got {
+                    Ok(r) => {
+                        if c.state.profile == index {
+                            c.state.unhide(&r.ids, &r.urls);
+                            c.save();
+                        }
+                        c.sync();
+                        c.toast(match r.count {
+                            0 => "Nothing was missing".to_string(),
+                            1 => "Put back 1 item".to_string(),
+                            n => format!("Put back {n} items"),
+                        });
+                    }
+                    Err(e) => {
+                        c.show_settings();
+                        c.toast(format!("Couldn't restore this backup: {e}"));
                     }
                 }
             });

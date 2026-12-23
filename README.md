@@ -32,7 +32,7 @@ Oxide has fewer features, which is part of the difference.
 
 ## What it doesn't do
 
-- Sync covers your library, watched marks and progress. Addon changes stay on your PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it sends anything, but it can't restore that backup for you yet.
+- Sync covers your addons, library, watched marks and progress. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it first sends anything. Restoring a backup only puts back what's missing.
 - Collections can only be viewed. Create and edit them in Nuvio. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
 - No Trakt, Simkl, watch parties, or plugins.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.

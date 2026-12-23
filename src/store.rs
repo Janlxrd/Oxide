@@ -59,6 +59,8 @@ pub enum Change {
     DropProgress { key: String, at: i64 },
     Watched { id: String, kind: String, title: String, season: Option<i64>, episode: Option<i64>, at: i64 },
     Unwatched { id: String, season: Option<i64>, episode: Option<i64> },
+    Addon { url: String, name: String, enabled: bool, add: bool },
+    DropAddon { url: String },
 }
 
 impl Change {
@@ -69,7 +71,12 @@ impl Change {
             Change::Progress(p) => (1, p.server_key()),
             Change::DropProgress { key, .. } => (1, key.clone()),
             Change::Watched { id, season, episode, .. } | Change::Unwatched { id, season, episode } => (2, watched_key(id, *season, *episode)),
+            Change::Addon { url, .. } | Change::DropAddon { url } => (3, url.clone()),
         }
+    }
+
+    pub fn is_addon(&self) -> bool {
+        self.slot().0 == 3
     }
 
     pub fn outdated(&self, server: &[Progress]) -> bool {
@@ -116,6 +123,8 @@ pub struct State {
     pub outbox: Vec<Change>,
     pub server_progress: HashSet<String>,
     pub server_watched: HashSet<String>,
+    pub server_addons: HashMap<String, bool>,
+    pub full_backup: bool,
     pub downloads: Vec<Download>,
 }
 
@@ -172,6 +181,34 @@ impl State {
             }
             self.progress.insert(p.video_id.clone(), p);
         }
+    }
+
+    pub fn follow_addons(&mut self, server: &[Entry]) {
+        let seen: HashMap<String, bool> = server.iter().map(|a| (crate::addon::normalize_url(&a.url), a.enabled)).collect();
+        for a in &mut self.addons {
+            let pending = self.outbox.iter().any(|c| c.slot() == (3, a.url.clone()));
+            if let (Some(now), Some(before)) = (seen.get(&a.url), self.server_addons.get(&a.url))
+                && now != before
+                && !pending
+            {
+                a.enabled = *now;
+            }
+        }
+        self.server_addons = seen;
+    }
+
+    pub fn queue_addon(&mut self, i: usize) {
+        if let Some(a) = self.addons.get(i) {
+            let name = a.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+            self.queue(Change::Addon { url: a.url.clone(), name, enabled: a.enabled, add: a.local });
+        }
+    }
+
+    pub fn unhide(&mut self, ids: &HashSet<String>, urls: &[String]) {
+        self.library_removed.retain(|id| !ids.contains(id));
+        self.dismissed.retain(|id, _| !ids.contains(id));
+        self.unwatched.retain(|key| !ids.contains(key.split('|').next().unwrap_or_default()));
+        self.addons_removed.retain(|url| !urls.contains(url));
     }
 
     pub fn set_addons(&mut self, incoming: Vec<Entry>) {
@@ -312,6 +349,8 @@ impl State {
             self.outbox.clear();
             self.server_progress.clear();
             self.server_watched.clear();
+            self.server_addons.clear();
+            self.full_backup = false;
         }
     }
 
@@ -326,6 +365,16 @@ impl State {
                 Change::Progress(_) => drop(self.server_progress.insert(key)),
                 Change::DropProgress { .. } => drop(self.server_progress.remove(&key)),
                 Change::Watched { .. } => drop(self.server_watched.insert(key)),
+                Change::Addon { enabled, .. } => {
+                    if let Some(a) = self.addons.iter_mut().find(|a| a.url == key) {
+                        a.local = false;
+                    }
+                    self.server_addons.insert(key, *enabled);
+                }
+                Change::DropAddon { .. } if latest => {
+                    self.addons_removed.remove(&key);
+                    self.server_addons.remove(&key);
+                }
                 Change::Unwatched { .. } => {
                     self.server_watched.remove(&key);
                     if latest {
@@ -427,6 +476,30 @@ mod tests {
         s.mark("a|1|3".into(), "a:3", true, 1);
         s.mark("a|1|4".into(), "a:4", true, 1);
         assert!(s.next_after(&meta, "a:1").is_none());
+    }
+
+    #[test]
+    fn addon_changes_go_both_ways() {
+        let entry = |url: &str, enabled| Entry { url: format!("https://{url}/manifest.json"), enabled, manifest: None, local: false };
+        let mut s = State { two_way: true, ..State::fresh() };
+        s.addons = vec![entry("a", false), entry("b", true)];
+        s.follow_addons(&[entry("a", true), entry("b", true)]);
+        assert!(!s.addons[0].enabled);
+        s.follow_addons(&[entry("a", true), entry("b", false)]);
+        assert!(!s.addons[0].enabled && !s.addons[1].enabled);
+
+        s.addons.push(Entry { local: true, ..entry("c", true) });
+        s.queue_addon(2);
+        s.addons[2].enabled = false;
+        s.queue_addon(2);
+        assert_eq!(s.outbox, [Change::Addon { url: "https://c/manifest.json".into(), name: "".into(), enabled: false, add: true }]);
+        s.settle(&s.outbox.clone());
+        assert!(!s.addons[2].local && s.outbox.is_empty());
+
+        s.addons_removed.insert("https://a/manifest.json".into());
+        s.queue(Change::DropAddon { url: "https://a/manifest.json".into() });
+        s.settle(&s.outbox.clone());
+        assert!(s.addons_removed.is_empty());
     }
 
     #[test]

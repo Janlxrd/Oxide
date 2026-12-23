@@ -162,3 +162,85 @@ async fn pin_answers_are_understood() {
     assert_eq!(acc.verify_pin(2, "0000").await.unwrap(), Err("Wrong PIN.".into()));
     assert!(acc.verify_pin(2, "9999").await.unwrap().unwrap_err().contains("30 seconds"));
 }
+
+fn sent(log: &Log) -> Vec<(String, Value)> {
+    log.lock().unwrap().iter().filter(|r| r.0.contains("/rpc/sync_push") || r.0.contains("/rpc/sync_delete")).map(|r| (r.0.rsplit('/').next().unwrap().into(), serde_json::from_str(&r.2).unwrap())).collect()
+}
+
+async fn addon_server(rows: Value) -> (Account, Log) {
+    let (base, log) = serve(move |line, auth, body| {
+        if auth != "Bearer new" || !line.contains("/rest/v1/") {
+            return nuvio_server(true)(line, auth, body);
+        }
+        let page = serde_json::from_str::<Value>(body).ok().and_then(|b| b["p_page"].as_u64()).unwrap_or(1);
+        let out = match line.rsplit('/').next().unwrap() {
+            l if l.starts_with("addons?") => rows["addons"].clone(),
+            "sync_pull_library" => rows["library"].clone(),
+            "sync_pull_watch_progress" => rows["progress"].clone(),
+            "sync_pull_watched_items" if page == 1 => rows["watched"].clone(),
+            "sync_pull_collections" => json!([{"collections_json": rows["collections"]}]),
+            _ => json!([]),
+        };
+        if out == json!("broken") { (500, "{}".into()) } else { (200, out.to_string()) }
+    })
+    .await;
+    let acc = Account::connect(reqwest::Client::new(), &base, |_| {}).await.unwrap();
+    acc.sign_in("a@b.c", "good").await.unwrap();
+    (acc, log)
+}
+
+#[tokio::test]
+async fn addon_changes_keep_the_rest_of_the_list() {
+    let rows = json!({"addons": [
+        {"url": "https://a", "name": "My name", "enabled": true, "sort_order": 0},
+        {"url": "https://b/manifest.json", "name": "B", "enabled": true, "sort_order": 1},
+        {"url": "https://c/manifest.json", "name": null, "enabled": false, "sort_order": 2}]});
+    let (acc, log) = addon_server(rows).await;
+    let addon = |url: &str, enabled, add| Change::Addon { url: format!("https://{url}/manifest.json"), name: url.to_uppercase(), enabled, add };
+    acc.push(1, "me", &[addon("a", false, false), Change::DropAddon { url: "https://b/manifest.json".into() }, addon("new", true, true), addon("gone", false, false)]).await.unwrap();
+    let got = sent(&log);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].0, "sync_push_addons");
+    assert_eq!(got[0].1["p_addons"], json!([
+        {"url": "https://a", "name": "My name", "enabled": false, "sort_order": 0},
+        {"url": "https://c/manifest.json", "name": "", "enabled": false, "sort_order": 1},
+        {"url": "https://new/manifest.json", "name": "NEW", "enabled": true, "sort_order": 2}]));
+    acc.push(1, "me", &[addon("a", true, false)]).await.unwrap();
+    assert_eq!(sent(&log).len(), 1);
+}
+
+#[tokio::test]
+async fn an_unreadable_addon_list_is_never_replaced() {
+    let (acc, log) = addon_server(json!({"addons": "broken"})).await;
+    let add = Change::Addon { url: "https://a/manifest.json".into(), name: "A".into(), enabled: true, add: true };
+    assert!(acc.push(1, "me", &[add]).await.is_err());
+    assert!(sent(&log).is_empty());
+}
+
+#[tokio::test]
+async fn restore_only_puts_back_what_is_missing() {
+    let now = json!({
+        "addons": [{"url": "https://a", "name": "A", "enabled": true}],
+        "library": [{"content_id": "tt1"}],
+        "progress": [{"content_id": "tt1", "progress_key": "tt1", "position": 9}],
+        "watched": [{"content_id": "tt1", "season": 1, "episode": 1}],
+        "collections": [{"id": "x"}]});
+    let saved = json!({
+        "addons": [{"url": "https://a/manifest.json", "name": "old", "enabled": false}, {"url": "https://b/manifest.json", "name": "B", "enabled": true}],
+        "library": [{"content_id": "tt1"}, {"content_id": "tt2", "name": "Two", "extra": 1}],
+        "progress": [{"content_id": "tt1", "progress_key": "tt1", "position": 1}],
+        "watched": [{"content_id": "tt1", "season": 1, "episode": 1}, {"content_id": "tt1", "season": 1, "episode": 2, "watched_at": 5}],
+        "collections": [{"id": "x", "title": "old"}, {"id": "y", "folders": [{"any": true}]}]});
+    let (acc, log) = addon_server(now).await;
+    let profile = Profile { index: 2, name: String::new(), color: String::new(), primary_addons: false, locked: false };
+    let got = acc.restore(&profile, "me", &saved).await.unwrap();
+    assert_eq!((got.count, got.urls), (4, vec!["https://b/manifest.json".to_string()]));
+    assert!(got.ids.contains("tt1") && got.ids.contains("tt2"));
+    let sent = sent(&log);
+    let names: Vec<_> = sent.iter().map(|s| s.0.as_str()).collect();
+    assert_eq!(names, ["sync_push_library_items", "sync_push_watched_items", "sync_push_addons", "sync_push_collections"]);
+    assert_eq!((&sent[0].1["p_items"][0]["name"], sent[0].1["p_items"][0].get("extra")), (&json!("Two"), None));
+    assert_eq!(sent[1].1["p_items"], json!([{"content_id": "tt1", "content_type": null, "title": null, "season": 1, "episode": 2, "watched_at": 5}]));
+    assert_eq!(sent[2].1["p_addons"].as_array().unwrap().len(), 2);
+    assert_eq!(sent[3].1["p_collections_json"], json!([{"id": "x"}, {"id": "y", "folders": [{"any": true}]}]));
+}

@@ -1,13 +1,37 @@
 use crate::json::{flag, int, list, text};
 use crate::store::{Change, Entry, Progress, watched_key};
-use crate::addon::Meta;
+use crate::addon::{Meta, normalize_url};
 use crate::collections::Collection;
 use anyhow::{Result, anyhow, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use tokio::sync::Mutex;
 
 const OFFICIAL: &str = "https://api.nuvio.tv";
+
+#[derive(Debug, Default)]
+pub struct Restored {
+    pub count: usize,
+    pub ids: HashSet<String>,
+    pub urls: Vec<String>,
+}
+
+fn merge_addons(mut rows: Vec<Value>, changes: &[Change]) -> Vec<Value> {
+    let is = |row: &Value, url: &str| text(row, "url").is_some_and(|u| normalize_url(&u) == url);
+    for change in changes {
+        match change {
+            Change::Addon { url, name, enabled, add } => match rows.iter_mut().find(|r| is(r, url)) {
+                Some(row) => row["enabled"] = json!(enabled),
+                None if *add => rows.push(json!({"url": url, "name": name, "enabled": enabled})),
+                None => {}
+            },
+            Change::DropAddon { url } => rows.retain(|r| !is(r, url)),
+            _ => {}
+        }
+    }
+    rows
+}
 
 fn home_rows(home: &Value) -> Vec<(String, bool, String)> {
     let mut rows: Vec<_> = list(home, "items")
@@ -268,13 +292,82 @@ impl Account {
         Ok(out)
     }
 
+    async fn raw_addons(&self, profile: i64) -> Result<Vec<Value>> {
+        match self.call(Method::GET, &format!("addons?select=*&profile_id=eq.{profile}&order=sort_order.asc"), None).await? {
+            Value::Array(rows) => Ok(rows),
+            _ => bail!("Nuvio's addon list couldn't be read"),
+        }
+    }
+
+    async fn raw_collections(&self, profile: i64) -> Result<Vec<Value>> {
+        let rows = self.pull_rpc("collections", json!({"p_profile_id": profile})).await?;
+        Ok(rows.first().map(|c| list(c, "collections_json").to_vec()).unwrap_or_default())
+    }
+
+    async fn send(&self, profile: i64, client: &str, name: &str, field: &str, rows: &[Value]) -> Result<()> {
+        let mut body = json!({"p_profile_id": profile, "p_origin_client_id": client});
+        body[field] = json!(rows);
+        self.call(Method::POST, &format!("rpc/{name}"), Some(&body)).await?;
+        Ok(())
+    }
+
+    async fn send_addons(&self, profile: i64, client: &str, rows: &[Value]) -> Result<()> {
+        let rows: Vec<Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, a)| json!({"url": a["url"], "name": text(a, "name").unwrap_or_default(), "enabled": a["enabled"] != json!(false), "sort_order": i}))
+            .collect();
+        self.send(profile, client, "sync_push_addons", "p_addons", &rows).await
+    }
+
+    pub async fn restore(&self, profile: &Profile, client: &str, saved: &Value) -> Result<Restored> {
+        let id = profile.index;
+        let now = self.backup(id).await?;
+        let missing = |kind: &str, keys: &[&str]| -> Vec<Value> {
+            let key = |row: &Value| keys.iter().map(|k| row.get(*k).cloned().unwrap_or_default()).collect::<Vec<_>>();
+            let have: HashSet<_> = list(&now, kind).iter().map(key).collect();
+            list(saved, kind).iter().filter(|row| !have.contains(&key(row))).cloned().collect()
+        };
+        let pick = |rows: &[Value], keys: &[&str]| -> Vec<Value> {
+            rows.iter().map(|row| Value::Object(keys.iter().map(|k| (k.to_string(), row.get(*k).cloned().unwrap_or_default())).collect())).collect()
+        };
+        let library = missing("library", &["content_id"]);
+        let progress = missing("progress", &["progress_key", "content_id", "season", "episode"]);
+        let watched = missing("watched", &["content_id", "season", "episode"]);
+        for (name, field, rows) in [
+            ("sync_push_library_items", "p_items", pick(&library, &["content_id", "content_type", "name", "poster", "poster_shape", "background", "logo", "description", "release_info", "imdb_rating", "genres", "addon_base_url", "added_at", "status", "status_updated_at"])),
+            ("sync_push_watch_progress", "p_entries", pick(&progress, &["content_id", "content_type", "video_id", "season", "episode", "position", "duration", "last_watched", "progress_key"])),
+            ("sync_push_watched_items", "p_items", pick(&watched, &["content_id", "content_type", "title", "season", "episode", "watched_at"])),
+        ] {
+            for batch in rows.chunks(500) {
+                self.send(id, client, name, field, batch).await?;
+            }
+        }
+        let have: Vec<String> = list(&now, "addons").iter().filter_map(|a| Some(normalize_url(&text(a, "url")?))).collect();
+        let addons: Vec<Value> = list(saved, "addons").iter().filter(|a| !profile.primary_addons && text(a, "url").is_some_and(|u| !have.contains(&normalize_url(&u)))).cloned().collect();
+        if !addons.is_empty() {
+            self.send_addons(id, client, &[list(&now, "addons"), &addons].concat()).await?;
+        }
+        let collections = missing("collections", &["id"]);
+        if !collections.is_empty() {
+            self.send(id, client, "sync_push_collections", "p_collections_json", &[list(&now, "collections"), &collections].concat()).await?;
+        }
+        Ok(Restored {
+            count: library.len() + progress.len() + watched.len() + addons.len() + collections.len(),
+            ids: [library, progress, watched].concat().iter().filter_map(|r| text(r, "content_id")).collect(),
+            urls: addons.iter().filter_map(|a| Some(normalize_url(&text(a, "url")?))).collect(),
+        })
+    }
+
     pub async fn backup(&self, profile: i64) -> Result<Value> {
-        let (library, progress, watched) = tokio::try_join!(
+        let (addons, collections, library, progress, watched) = tokio::try_join!(
+            self.raw_addons(profile),
+            self.raw_collections(profile),
             self.pages(|page| ("library", json!({"p_profile_id": profile, "p_limit": 500, "p_offset": page * 500})), 500),
             self.pull_rpc("watch_progress", json!({"p_profile_id": profile})),
             self.pages(|page| ("watched_items", json!({"p_profile_id": profile, "p_page": page + 1, "p_page_size": 1000})), 1000),
         )?;
-        Ok(json!({"profile": profile, "library": library, "progress": progress, "watched": watched}))
+        Ok(json!({"profile": profile, "library": library, "progress": progress, "watched": watched, "addons": addons, "collections": collections}))
     }
 
     pub async fn push(&self, profile: i64, client: &str, changes: &[Change]) -> Result<()> {
@@ -304,14 +397,20 @@ impl Account {
                     "content_id": id, "content_type": kind, "title": title, "season": season, "episode": episode, "watched_at": at,
                 })),
                 Change::Unwatched { id, season, episode } => (5, json!({"content_id": id, "season": season, "episode": episode})),
+                Change::Addon { .. } | Change::DropAddon { .. } => continue,
             };
             groups[group].2.push(row);
         }
         for (name, field, rows) in &groups {
             for batch in rows.chunks(500) {
-                let mut body = json!({"p_profile_id": profile, "p_origin_client_id": client});
-                body[*field] = json!(batch);
-                self.call(Method::POST, &format!("rpc/{name}"), Some(&body)).await?;
+                self.send(profile, client, name, field, batch).await?;
+            }
+        }
+        if changes.iter().any(Change::is_addon) {
+            let rows = self.raw_addons(profile).await?;
+            let merged = merge_addons(rows.clone(), changes);
+            if merged != rows {
+                self.send_addons(profile, client, &merged).await?;
             }
         }
         Ok(())

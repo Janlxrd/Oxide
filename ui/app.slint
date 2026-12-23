@@ -397,12 +397,15 @@ export component App inherits Window {
     callback sync-now;
     callback pick-profile(int);
     in property <bool> two-way;
+    in property <[string]> backups;
     in property <bool> ask-pin;
     in-out property <bool> pin-cover;
     in property <bool> pin-other;
     in property <string> pin-name;
     in property <string> pin-error;
     callback set-two-way(bool);
+    callback back-up();
+    callback restore-backup(int);
     callback enter-pin(string);
     callback cancel-pin;
     callback add-addon(string);
@@ -621,8 +624,15 @@ export component App inherits Window {
                                 if profiles.length > 0 : Mid { Dropdown { options: profiles; current: profile; picked(i) => { root.pick-profile(i); } } }
                             }
                             Setting {
-                                icon: @image-url("img/refresh.svg"); title: "Send changes to Nuvio"; detail: "Your library, watched marks and progress on this profile. Saves a backup on this PC first."; last: true;
+                                icon: @image-url("img/refresh.svg"); title: "Send changes to Nuvio"; detail: "Your addons, library, watched marks and progress on this profile. Saves a backup on this PC first.";
                                 Mid { Toggle { on: two-way; toggled(v) => { root.set-two-way(v); } } }
+                            }
+                            Setting {
+                                property <int> chosen;
+                                icon: @image-url("img/download.svg"); title: "Backups on this PC"; detail: backups.length == 0 ? "None for this profile yet." : "Restore puts back what's missing from your Nuvio profile. It doesn't delete anything."; last: true;
+                                if backups.length > 0 : Mid { Dropdown { options: backups; current: min(chosen, backups.length - 1); picked(i) => { chosen = i; } } }
+                                if backups.length > 0 : Mid { Btn { text: "Restore"; enabled: !busy; clicked => { root.restore-backup(min(chosen, backups.length - 1)); } } }
+                                Mid { Btn { text: "Back up now"; enabled: !busy; clicked => { root.back-up(); } } }
                             }
                         }
                         if !signed-in : Panel {
@@ -643,7 +653,7 @@ export component App inherits Window {
                                 Mid { Btn { text: "Import"; clicked => { root.import-nuvio(); } } }
                             }
                         }
-                        Note { text: two-way ? "Addon changes you make here stay on this PC." : "Changes you make here stay on this PC."; }
+                        if !two-way : Note { text: "Changes you make here stay on this PC."; }
                     }
                     if category == 1 : Panel {
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Play the next episode automatically"; Mid { Toggle { on: autoplay; toggled(v) => { root.set-autoplay(v); } } } }
