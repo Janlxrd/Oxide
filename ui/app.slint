@@ -1,0 +1,844 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Poster, FeedRow, Episode, StreamRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { ActionMenu } from "menu.slint";
+
+export { Poster, FeedRow, Episode, StreamRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem }
+
+component Big inherits Text {
+    color: Theme.text;
+    font-size: 32 * Theme.u;
+    font-weight: 700;
+    overflow: elide;
+}
+
+component Note inherits Text {
+    color: Theme.dim;
+    font-size: 13.5 * Theme.u;
+    wrap: word-wrap;
+}
+
+component EpisodeCard inherits Rectangle {
+    in property <Episode> data;
+    callback clicked;
+    width: 420 * Theme.u;
+    height: 254 * Theme.u;
+    border-radius: 12 * Theme.u;
+    clip: true;
+    background: Theme.raised;
+    if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+    Rectangle { background: @linear-gradient(180deg, #00000014 0%, #0000004d 40%, #000000e6 100%); }
+    if data.watched : Rectangle {
+        x: parent.width - 34 * Theme.u;
+        y: 10 * Theme.u;
+        width: 24 * Theme.u;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.accent;
+        Icon { source: @image-url("img/check.svg"); size: 15 * Theme.u; }
+    }
+    VerticalLayout {
+        x: 16 * Theme.u;
+        width: parent.width - 32 * Theme.u;
+        height: parent.height - 16 * Theme.u;
+        alignment: end;
+        spacing: 6 * Theme.u;
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                width: tag.preferred-width + 14 * Theme.u;
+                height: 23 * Theme.u;
+                border-radius: 6 * Theme.u;
+                background: #000000a0;
+                tag := Text { text: data.label; color: Theme.text; font-size: 11.5 * Theme.u; font-weight: 600; }
+            }
+        }
+        Text { text: data.title; color: Theme.text; font-size: 17 * Theme.u; font-weight: 700; overflow: elide; }
+        if data.overview != "" : Text { text: data.overview; color: #d3d6d9; font-size: 13 * Theme.u; font-family: Theme.system; letter-spacing: 0.4 * Theme.u; line-height-factor: 1.2; wrap: word-wrap; overflow: elide; height: min(self.preferred-height, 43 * Theme.u); }
+        if data.date != "" : Text { text: data.date; color: #b3b8bd; font-size: 12 * Theme.u; font-family: Theme.system; font-weight: 600; letter-spacing: 0.5 * Theme.u; }
+    }
+    if data.progress > 0 : Rectangle { y: parent.height - 4 * Theme.u; height: 4 * Theme.u; background: #ffffff1f; Rectangle { x: 0; width: parent.width * data.progress; background: Theme.accent; } }
+    Rectangle { border-radius: 12 * Theme.u; border-width: a.has-hover ? 2px : 0px; border-color: Theme.bright; }
+    a := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                Menu.x = root.absolute-position.x;
+                Menu.y = root.absolute-position.y;
+                Menu.w = root.width;
+                Menu.h = root.height;
+                Menu.image = data.image; Menu.ready = data.ready;
+                Menu.episode(data.id);
+            }
+        }
+    }
+}
+
+component Category inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 52 * Theme.u;
+    border-radius: 14 * Theme.u;
+    background: active ? Theme.accent.with-alpha(0.12) : a.has-hover ? #ffffff0a : transparent;
+    Rectangle {
+        x: 10 * Theme.u;
+        width: 34 * Theme.u;
+        height: self.width;
+        border-radius: 10 * Theme.u;
+        background: active ? Theme.accent.with-alpha(0.2) : transparent;
+        Icon { source: root.icon; size: 20 * Theme.u; colorize: active ? Theme.bright : Theme.dim; }
+    }
+    Text { x: 56 * Theme.u; text: root.text; color: active ? Theme.text : Theme.dim; font-size: 15.5 * Theme.u; font-weight: 600; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Panel inherits Rectangle {
+    background: #1b1b1b;
+    border-radius: 20 * Theme.u;
+    VerticalLayout { @children }
+}
+
+component Setting inherits Rectangle {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> detail;
+    in property <bool> last;
+    HorizontalLayout {
+        padding: 16 * Theme.u;
+        padding-left: 20 * Theme.u;
+        padding-right: 20 * Theme.u;
+        spacing: 16 * Theme.u;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 42 * Theme.u;
+                height: self.width;
+                border-radius: 12 * Theme.u;
+                background: Theme.accent.with-alpha(0.14);
+                Icon { source: root.icon; size: 21 * Theme.u; colorize: Theme.bright; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3 * Theme.u;
+            horizontal-stretch: 1;
+            Text { text: title; color: Theme.text; font-size: 15.5 * Theme.u; font-weight: 600; overflow: elide; }
+            if detail != "" : Note { text: detail; }
+        }
+        HorizontalLayout {
+            spacing: 10 * Theme.u;
+            @children
+        }
+    }
+    if !last : Rectangle { x: 20 * Theme.u; y: parent.height - 1px; width: parent.width - 40 * Theme.u; height: 1px; background: #ffffff12; }
+}
+
+component Mid inherits VerticalLayout {
+    alignment: center;
+}
+
+component Control inherits Round {
+    size: 48 * Theme.u;
+    background: transparent;
+    hover: #ffffff26;
+}
+
+component Track inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 42 * Theme.u;
+    border-radius: 12 * Theme.u;
+    background: active ? Theme.accent : a.has-hover ? #ffffff14 : transparent;
+    Text { x: 12 * Theme.u; width: parent.width - 24 * Theme.u; text: root.text; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: active ? 700 : 400; overflow: elide; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component App inherits Window {
+    title: page == Page.player && player-title != "" ? player-title : "Oxide";
+    icon: @image-url("img/icon.png");
+    preferred-width: 1280px;
+    preferred-height: 760px;
+    min-width: 900px;
+    min-height: 560px;
+    background: page == Page.player ? black : Theme.bg;
+    default-font-family: "Segoe UI";
+
+    in-out property <Page> page: Page.home;
+    in-out property <Page> section: Page.home;
+    in property <string> toast;
+    in property <bool> empty;
+    in property <bool> can-import;
+    in property <[FeedRow]> home;
+    in property <Hero> hero;
+    in property <image> hero-first;
+    in property <image> hero-second;
+    in property <bool> hero-use-second;
+    in property <image> hero-logo;
+    in property <bool> hero-has-logo;
+    in property <int> hero-count;
+    in property <int> hero-index;
+    in property <[FeedRow]> results;
+    in property <string> search-note;
+    in property <string> searched;
+    in property <[string]> discover-kinds;
+    in property <int> discover-kind;
+    in property <[string]> discover-lists;
+    in property <int> discover-list;
+    in property <[string]> discover-genres;
+    in property <int> discover-genre;
+    in property <string> discover-note;
+    in property <[Poster]> grid;
+    in property <string> grid-title;
+    in property <bool> grid-more;
+    in property <[FeedRow]> library;
+    in property <int> library-sort;
+    in property <Details> details;
+    in property <image> backdrop;
+    in property <bool> has-backdrop;
+    in property <image> logo;
+    in property <bool> has-logo;
+    in property <[string]> seasons;
+    in property <int> season;
+    in property <[Episode]> episodes;
+    in property <int> episode-start;
+    in property <string> streams-title;
+    in property <string> streams-note;
+    in property <bool> streams-busy;
+    in property <[StreamRow]> streams;
+    in property <[string]> stream-addons;
+    in property <int> stream-addon;
+    in property <string> account;
+    in property <bool> signed-in;
+    in property <bool> busy;
+    in property <string> account-error;
+    in property <[string]> profiles;
+    in property <int> profile;
+    in property <string> profile-name;
+    in property <string> profile-initial;
+    in property <color> profile-color;
+    in property <[AddonRow]> addons;
+    in property <bool> autoplay;
+    in property <bool> torrents;
+    in property <string> audio-lang;
+    in property <string> sub-lang;
+    in property <int> sub-size;
+    in property <bool> ask-torrents;
+    in property <string> version;
+    in-out property <int> category;
+
+    in property <string> player-title;
+    in property <string> player-episode;
+    in property <string> player-source;
+    in property <bool> player-loading;
+    in property <string> player-error;
+    in property <bool> paused;
+    in property <float> position;
+    in property <float> duration;
+    in property <float> cached;
+    in property <string> clock;
+    in property <float> volume;
+    in property <[TrackRow]> audio;
+    in property <[TrackRow]> subs;
+    in property <[TrackRow]> addon-subs;
+    in property <bool> sub-off;
+    in property <bool> has-next;
+    in-out property <int> panel;
+    in-out property <bool> controls: true;
+    in-out property <bool> full;
+    full-screen: full;
+
+    callback nav(Page);
+    callback back;
+    callback open(Poster);
+    callback more(int);
+    callback home-scrolled(int, int);
+    callback hero-open;
+    callback hero-pick(int);
+    callback grid-load;
+    callback search(string);
+    callback discover(int, int, int);
+    callback library-more(int);
+    callback sort-library(int);
+    callback play-details;
+    callback toggle-library;
+    callback pick-season(int);
+    callback play-episode(string);
+    callback pick-stream(int);
+    callback pick-addon(int);
+    callback reload-streams;
+    callback import-nuvio;
+    callback sign-in(string, string);
+    callback sign-out;
+    callback sync-now;
+    callback pick-profile(int);
+    callback add-addon(string);
+    callback toggle-addon(int);
+    callback remove-addon(int);
+    callback set-autoplay(bool);
+    callback set-torrents(bool);
+    callback answer-torrents(bool);
+    callback set-langs(string, string);
+    callback set-sub-size(int);
+    callback toggle-pause;
+    callback seek(float);
+    callback skip(float);
+    callback set-volume(float);
+    callback pick-audio(int);
+    callback pick-sub(int);
+    callback pick-addon-sub(int);
+    callback next-episode;
+    callback controls-moved;
+    changed controls => { root.controls-moved(); }
+
+    property <length> ww: self.width;
+    property <length> wh: self.height;
+    changed ww => { Theme.w = ww; }
+    changed wh => { Theme.h = wh; }
+    init => { Theme.w = self.width; Theme.h = self.height; }
+
+    property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid;
+    property <length> side: 68 * Theme.u;
+
+    Timer { interval: 10s; running: page == Page.home && hero-count > 1; triggered => { root.hero-pick(mod(hero-index + 1, hero-count)); } }
+
+    Rectangle {
+        x: side;
+        width: parent.width - side;
+        clip: true;
+        visible: browsing;
+
+        main := Feed {
+            visible: page == Page.home && !empty;
+            rows: home;
+            head: hero-count > 0 ? min(clamp(self.width * 0.56, 460 * Theme.u, 640 * Theme.u), root.height * 0.78) : 24 * Theme.u;
+            has-hero: hero-count > 0;
+            hero: root.hero;
+            first: hero-first;
+            second: hero-second;
+            use-second: hero-use-second;
+            logo: hero-logo;
+            has-logo: hero-has-logo;
+            hero-count: root.hero-count;
+            hero-index: root.hero-index;
+            hero-open => { root.hero-open(); }
+            hero-pick(i) => { root.hero-pick(i); }
+            open(p) => { root.open(p); }
+            more(i) => { root.more(i); }
+            scrolled(a, n) => { root.home-scrolled(a, n); }
+        }
+        if page == Page.home && empty : VerticalLayout {
+            alignment: center;
+            spacing: 18 * Theme.u;
+            HorizontalLayout { alignment: center; Image { source: @image-url("img/logo.png"); height: 72 * Theme.u; width: 227 * Theme.u; } }
+            Note { horizontal-alignment: center; font-size: 15 * Theme.u; text: can-import ? "No addons yet. Copy them from the Nuvio app on this PC, or sign in." : "No addons yet. Sign in to Nuvio or add an addon by its link."; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 12 * Theme.u;
+                if can-import : Btn { text: "Import from Nuvio"; primary: true; clicked => { root.import-nuvio(); } }
+                Btn { text: "Open settings"; clicked => { root.nav(Page.settings); } }
+            }
+        }
+
+        if page == Page.search : Rectangle {
+            property <length> pad: 32 * Theme.u;
+            Big { x: pad; y: 34 * Theme.u; text: "Search"; }
+            box := Field {
+                x: pad;
+                y: 92 * Theme.u;
+                width: parent.width - 2 * pad;
+                height: 55 * Theme.u;
+                text-size: 16 * Theme.u;
+                placeholder: "Search movies, shows...";
+                text: searched;
+                init => { self.grab(); }
+                accepted(t) => { wait.running = false; root.search(t); }
+                edited(t) => { wait.running = false; wait.running = true; }
+            }
+            wait := Timer { interval: 450ms; running: false; triggered => { self.running = false; root.search(box.text); } }
+            if searched != "" : Rectangle {
+                y: 162 * Theme.u;
+                height: parent.height - self.y;
+                clip: true;
+                if search-note != "" : Note { x: pad; y: 6 * Theme.u; font-size: 15 * Theme.u; text: search-note; }
+                Feed { y: search-note != "" ? 34 * Theme.u : 0px; height: parent.height - self.y; rows: results; open(p) => { root.open(p); } }
+            }
+            if searched == "" : Grid {
+                y: 162 * Theme.u;
+                height: parent.height - self.y;
+                head: 140 * Theme.u;
+                items: grid;
+                more: grid-more;
+                open(p) => { root.open(p); }
+                load-more => { root.grid-load(); }
+                Text { x: pad; y: 0; text: "Discover"; color: Theme.text; font-size: 38 * Theme.u; font-family: Theme.system; }
+                HorizontalLayout {
+                    x: pad;
+                    y: 60 * Theme.u;
+                    spacing: 10 * Theme.u;
+                    if discover-kinds.length > 0 : Dropdown { options: discover-kinds; current: discover-kind; picked(i) => { root.discover(i, 0, 0); } }
+                    if discover-lists.length > 0 : Dropdown { options: discover-lists; current: discover-list; picked(i) => { root.discover(discover-kind, i, 0); } }
+                    if discover-genres.length > 1 : Dropdown { options: discover-genres; current: discover-genre; picked(i) => { root.discover(discover-kind, discover-list, i); } }
+                }
+                Note { x: pad; y: 106 * Theme.u; text: discover-note; }
+            }
+        }
+
+        if page == Page.library : Rectangle {
+            Big { x: 32 * Theme.u; y: 34 * Theme.u; text: "Library"; }
+            Dropdown { x: 32 * Theme.u; y: 90 * Theme.u; options: ["Recently Added", "Title A-Z", "Newest Release", "Top Rated"]; current: library-sort; picked(i) => { root.sort-library(i); } }
+            if library.length == 0 : Note { x: 32 * Theme.u; y: 146 * Theme.u; font-size: 15 * Theme.u; text: "Nothing saved yet. Press + on a movie or show to add it here."; }
+            Feed { y: 136 * Theme.u; height: parent.height - self.y; rows: library; open(p) => { root.open(p); } more(i) => { root.library-more(i); } }
+        }
+
+        if page == Page.grid : Rectangle {
+            Round { x: 28 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); clicked => { root.back(); } }
+            Big { x: 92 * Theme.u; y: 34 * Theme.u; width: parent.width - 120 * Theme.u; text: grid-title; }
+            Grid { y: 100 * Theme.u; height: parent.height - self.y; items: grid; more: grid-more; open(p) => { root.open(p); } load-more => { root.grid-load(); } }
+        }
+
+        if page == Page.settings : HorizontalLayout {
+            Rectangle {
+                width: 280 * Theme.u;
+                background: #161616;
+                Big { x: 24 * Theme.u; y: 34 * Theme.u; text: "Settings"; }
+                Rectangle { x: 24 * Theme.u; y: 92 * Theme.u; width: parent.width - 48 * Theme.u; height: 1px; background: #ffffff14; }
+                VerticalLayout {
+                    x: 14 * Theme.u;
+                    y: 108 * Theme.u;
+                    width: parent.width - 28 * Theme.u;
+                    spacing: 6 * Theme.u;
+                    alignment: start;
+                    Category { icon: @image-url("img/person.svg"); text: "Account"; active: category == 0; clicked => { category = 0; } }
+                    Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { category = 1; } }
+                    Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { category = 2; } }
+                }
+                Image { x: 24 * Theme.u; y: parent.height - 78 * Theme.u; height: 34 * Theme.u; width: 107 * Theme.u; source: @image-url("img/logo.png"); image-fit: contain; }
+                Note { x: 24 * Theme.u; y: parent.height - 36 * Theme.u; font-size: 12 * Theme.u; text: "Version " + version; }
+            }
+            ScrollView {
+                horizontal-stretch: 1;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, body.preferred-height);
+                body := VerticalLayout {
+                    width: parent.visible-width;
+                    padding: 34 * Theme.u;
+                    spacing: 18 * Theme.u;
+                    alignment: start;
+                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : "Addons"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
+                    if category == 0 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        if signed-in : Panel {
+                            Setting {
+                                icon: @image-url("img/person.svg"); title: account; detail: busy ? "Syncing" : "Signed in";
+                                Mid { Btn { text: "Sync now"; enabled: !busy; clicked => { root.sync-now(); } } }
+                                Mid { Btn { text: "Sign out"; clicked => { root.sign-out(); } } }
+                            }
+                            Setting {
+                                icon: @image-url("img/home.svg"); title: "Profile"; last: true;
+                                if profiles.length > 0 : Mid { Dropdown { options: profiles; current: profile; picked(i) => { root.pick-profile(i); } } }
+                            }
+                        }
+                        if !signed-in : Panel {
+                            VerticalLayout {
+                                padding: 22 * Theme.u;
+                                spacing: 14 * Theme.u;
+                                Text { text: "Sign in to Nuvio"; color: Theme.text; font-size: 17 * Theme.u; font-weight: 600; }
+                                Note { text: "Same account as the Nuvio app. Your addons, library and watch progress are copied here."; }
+                                email := Field { placeholder: "Email"; accepted => { pass.grab(); } }
+                                pass := Field { placeholder: "Password"; password: true; accepted => { root.sign-in(email.text, pass.text); } }
+                                HorizontalLayout { alignment: start; Btn { primary: true; enabled: !busy; text: busy ? "Signing in" : "Sign in"; clicked => { root.sign-in(email.text, pass.text); } } }
+                            }
+                        }
+                        if account-error != "" : Note { text: account-error; color: #ff7a9c; }
+                        if can-import : Panel {
+                            Setting {
+                                icon: @image-url("img/refresh.svg"); title: "Import from Nuvio on this PC"; detail: "Copies your addons, library and progress. Nuvio itself isn't changed."; last: true;
+                                Mid { Btn { text: "Import"; clicked => { root.import-nuvio(); } } }
+                            }
+                        }
+                        Note { text: "Syncing only reads from your account. Changes you make here stay on this PC."; }
+                    }
+                    if category == 1 : Panel {
+                        Setting { icon: @image-url("img/skip-next.svg"); title: "Play the next episode automatically"; Mid { Toggle { on: autoplay; toggled(v) => { root.set-autoplay(v); } } } }
+                        Setting { icon: @image-url("img/source.svg"); title: "Play torrents directly"; detail: "Other people sharing the file can see your IP address."; Mid { Toggle { on: torrents; toggled(v) => { root.set-torrents(v); } } } }
+                        Setting { icon: @image-url("img/audio.svg"); title: "Audio language"; detail: "Two or three letter code, like en or jpn"; Mid { al := Field { width: 90 * Theme.u; text: audio-lang; edited(t) => { root.set-langs(t, sub-lang); } } } }
+                        Setting { icon: @image-url("img/subs.svg"); title: "Subtitle language"; detail: "Leave empty for no preference"; Mid { sl := Field { width: 90 * Theme.u; text: sub-lang; edited(t) => { root.set-langs(audio-lang, t); } } } }
+                        Setting {
+                            icon: @image-url("img/subs.svg"); title: "Subtitle size"; detail: sub-size; last: true;
+                            Mid { Range { width: 200 * Theme.u; height: 24 * Theme.u; value: (sub-size - 24) / 56; picked(v) => { root.set-sub-size(round(24 + v * 56)); } } }
+                        }
+                    }
+                    if category == 2 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        HorizontalLayout {
+                            spacing: 12 * Theme.u;
+                            url := Field { placeholder: "Addon link"; accepted(t) => { root.add-addon(t); self.text = ""; } }
+                            Mid { Btn { text: "Add"; primary: true; clicked => { root.add-addon(url.text); url.text = ""; } } }
+                        }
+                        if addons.length > 0 : Panel {
+                            for a[i] in addons : Setting {
+                                icon: @image-url("img/link.svg"); title: a.name; detail: a.detail; last: i == addons.length - 1;
+                                Mid { Btn { text: "Remove"; clicked => { root.remove-addon(i); } } }
+                                Mid { Toggle { on: a.enabled; toggled => { root.toggle-addon(i); } } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if browsing : Sidebar {
+        x: 0;
+        height: parent.height;
+        active: section;
+        name: profile-name;
+        initial: profile-initial;
+        tint: profile-color;
+        nav(p) => { root.nav(p); }
+    }
+    if page == Page.home && hero-count > 0 : Round {
+        x: parent.width - 78 * Theme.u;
+        y: 30 * Theme.u + main.offset;
+        icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg");
+        clicked => { full = !full; }
+    }
+
+    if page == Page.details || page == Page.streams : Rectangle {
+        background: Theme.bg;
+        if has-backdrop : Image { width: 100%; height: 100%; source: backdrop; image-fit: cover; }
+    }
+
+    if page == Page.details : Rectangle {
+        Rectangle { background: @linear-gradient(90deg, #0d0d0d 0%, #0d0d0df5 12%, #0d0d0dc0 34%, #0d0d0d59 62%, #0d0d0d2e 86%, #0d0d0d1f 100%); }
+        Rectangle { background: @linear-gradient(180deg, #0d0d0d1f 0%, #0d0d0d1f 55%, #0d0d0dd0 100%); }
+        Rectangle { background: Theme.bg; opacity: clamp(-page-scroll.content-y / (root.height * 0.7), 0, 0.8); }
+        page-scroll := ScrollView {
+            property <length> pad: 48 * Theme.u;
+            property <length> top: details.kind == "series" || episodes.length > 0 ? min(root.height * 0.8, 700 * Theme.u) : root.height - 100 * Theme.u;
+            vertical-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, top + rest.preferred-height + 40 * Theme.u);
+            VerticalLayout {
+                x: pad;
+                y: 0;
+                width: min(parent.visible-width - 2 * pad, 700 * Theme.u);
+                height: top - 30 * Theme.u;
+                alignment: end;
+                spacing: 14 * Theme.u;
+                if has-logo : HorizontalLayout { alignment: start; Image { source: logo; height: 120 * Theme.u; width: min(500 * Theme.u, 120 * Theme.u * logo.width / max(1, logo.height)); image-fit: contain; horizontal-alignment: left; } }
+                if !has-logo : Text { text: details.title; color: Theme.text; font-size: 46 * Theme.u; font-weight: 700; wrap: word-wrap; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 16 * Theme.u;
+                    Text { text: details.facts; color: Theme.text; font-size: 17 * Theme.u; font-family: Theme.system; font-weight: 700; vertical-alignment: center; }
+                    if details.rating != "" : Imdb { rating: details.rating; size: 15 * Theme.u; font: Theme.system; }
+                }
+                if details.genres != "" : Text { text: details.genres; color: #b9bec3; font-size: 15 * Theme.u; font-weight: 600; overflow: elide; }
+                if details.description != "" : Text { text: details.description; color: Theme.text; font-size: 17 * Theme.u; line-height-factor: 1.2; wrap: word-wrap; overflow: elide; height: min(self.preferred-height, 172 * Theme.u); }
+                if details.loading : Note { text: "Loading details"; }
+                HorizontalLayout {
+                    padding-top: 10 * Theme.u;
+                    alignment: start;
+                    spacing: 12 * Theme.u;
+                    if details.action != "" : Pill { play: true; text: details.action; text-size: 17 * Theme.u; height: 56 * Theme.u; width: 452 * Theme.u; clicked => { root.play-details(); } }
+                    Round { size: 56 * Theme.u; background: #2a2526; icon: details.saved ? @image-url("img/check.svg") : @image-url("img/add.svg"); clicked => { root.toggle-library(); } }
+                }
+            }
+            rest := VerticalLayout {
+                x: 0;
+                y: top;
+                width: parent.visible-width;
+                spacing: 18 * Theme.u;
+                alignment: start;
+                if seasons.length > 0 : HorizontalLayout { padding-left: pad; Text { text: "Seasons"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; } }
+                if seasons.length > 0 : Flickable {
+                    width: page-scroll.visible-width;
+                    height: 36 * Theme.u;
+                    content-width: max(self.width, chips.preferred-width + 2 * pad);
+                    chips := HorizontalLayout {
+                        x: pad;
+                        width: self.preferred-width;
+                        spacing: 10 * Theme.u;
+                        for s[i] in seasons : Chip { text: s; active: i == season; clicked => { root.pick-season(i); } menu => { Menu.w = 0; Menu.season(i); } }
+                    }
+                }
+                if episodes.length > 0 : hover := TouchArea {
+                    height: 254 * Theme.u;
+                    property <length> step: 438 * Theme.u;
+                    property <length> least: min(0px, eps.width - eps.content-width);
+                    eps := Flickable {
+                        interactive: false;
+                        content-width: episodes.length * step + 2 * pad;
+                        property <int> start: episode-start;
+                        changed start => { self.content-x = max(least, -start * step); }
+                        init => { self.content-x = max(least, -episode-start * step); }
+                        animate content-x { duration: 260ms; easing: ease-out; }
+                        for e[i] in episodes : EpisodeCard { x: pad + i * step; y: 0; data: e; clicked => { root.play-episode(e.id); } }
+                    }
+                    if hover.has-hover && eps.content-x < -1px : Round { x: 10 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/left.svg"); clicked => { eps.content-x = min(0px, eps.content-x + eps.width * 0.8); } }
+                    if hover.has-hover && eps.content-x > least + 1px : Round { x: parent.width - 58 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/right.svg"); clicked => { eps.content-x = max(least, eps.content-x - eps.width * 0.8); } }
+                }
+                if details.cast != "" : HorizontalLayout { padding-left: pad; Text { text: "Cast"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; } }
+                if details.cast != "" : HorizontalLayout { padding-left: pad; padding-right: pad; Text { text: details.cast; color: #c9ccd0; font-size: 15 * Theme.u; wrap: word-wrap; } }
+            }
+        }
+        Round { x: 32 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); background: #2a2526d1; clicked => { root.back(); } }
+        Round { x: parent.width - 80 * Theme.u; y: 30 * Theme.u; background: #2a2526d1; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); clicked => { full = !full; } }
+    }
+
+    if page == Page.streams : Rectangle {
+        property <length> panel-x: self.width * 0.485;
+        Rectangle { background: #0d0d0d8c; }
+        VerticalLayout {
+            x: 40 * Theme.u;
+            width: panel-x - 80 * Theme.u;
+            alignment: center;
+            spacing: 18 * Theme.u;
+            if has-logo : HorizontalLayout { alignment: center; Image { source: logo; height: 130 * Theme.u; width: min(panel-x - 80 * Theme.u, 440 * Theme.u); image-fit: contain; } }
+            if !has-logo : Text { text: details.title; color: Theme.text; font-size: 42 * Theme.u; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
+            if streams-title != "" : Text { text: streams-title; color: Theme.text; font-size: 18 * Theme.u; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
+        }
+        Rectangle {
+            x: panel-x;
+            width: parent.width - panel-x;
+            background: #101010d9;
+            border-top-left-radius: 24 * Theme.u;
+            border-bottom-left-radius: 24 * Theme.u;
+            clip: true;
+            Round { x: 24 * Theme.u; y: 26 * Theme.u; size: 38 * Theme.u; icon-size: 20 * Theme.u; background: #ffffff14; icon: @image-url("img/refresh.svg"); clicked => { root.reload-streams(); } }
+            Flickable {
+                x: 74 * Theme.u;
+                y: 27 * Theme.u;
+                width: parent.width - self.x;
+                height: 36 * Theme.u;
+                content-width: max(self.width, tabs.preferred-width + 24 * Theme.u);
+                tabs := HorizontalLayout {
+                    x: 0;
+                    width: self.preferred-width;
+                    spacing: 8 * Theme.u;
+                    for n[i] in stream-addons : Chip { text: n; active: i == stream-addon; clicked => { root.pick-addon(i); } }
+                }
+            }
+            HorizontalLayout {
+                x: 24 * Theme.u;
+                y: 76 * Theme.u;
+                height: 22 * Theme.u;
+                spacing: 10 * Theme.u;
+                if streams-busy : Mid { Spinner { width: 16 * Theme.u; } }
+                Note { text: streams-note; vertical-alignment: center; }
+            }
+            ListView {
+                y: 108 * Theme.u;
+                height: parent.height - self.y;
+                for s in streams : Rectangle {
+                    width: parent.visible-width;
+                    height: (s.group != "" ? 40 * Theme.u : 0px) + texts.preferred-height + 40 * Theme.u;
+                    if s.group != "" : Text { x: 24 * Theme.u; y: 8 * Theme.u; text: s.group; color: Theme.text; font-size: 16 * Theme.u; font-weight: 700; }
+                    Rectangle {
+                        x: 24 * Theme.u;
+                        y: s.group != "" ? 40 * Theme.u : 0px;
+                        width: parent.width - 48 * Theme.u;
+                        height: texts.preferred-height + 28 * Theme.u;
+                        border-radius: 12 * Theme.u;
+                        background: sa.has-hover ? #ffffff24 : #ffffff12;
+                        texts := VerticalLayout {
+                            x: 16 * Theme.u;
+                            y: 14 * Theme.u;
+                            width: parent.width - 32 * Theme.u;
+                            height: self.preferred-height;
+                            spacing: 5 * Theme.u;
+                            Text { text: s.name; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 700; wrap: word-wrap; }
+                            if s.detail != "" : Text { text: s.detail; color: #b3b8bd; font-size: 12.5 * Theme.u; font-family: Theme.system; letter-spacing: 0.4 * Theme.u; line-height-factor: 1.18; wrap: word-wrap; }
+                            if s.note != "" : HorizontalLayout {
+                                alignment: start;
+                                padding-top: 4 * Theme.u;
+                                Rectangle {
+                                    width: size.preferred-width + 14 * Theme.u;
+                                    height: 23 * Theme.u;
+                                    border-radius: 6 * Theme.u;
+                                    background: #ffffff1a;
+                                    size := Text { text: s.note; color: Theme.text; font-size: 11.5 * Theme.u; font-weight: 600; }
+                                }
+                            }
+                        }
+                        sa := TouchArea { mouse-cursor: pointer; clicked => { root.pick-stream(s.index); } }
+                    }
+                }
+            }
+        }
+        Round { x: 32 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); background: #2a2526d1; clicked => { root.back(); } }
+    }
+
+    if page == Page.player : keys := FocusScope {
+        property <bool> shown: controls && !player-loading && player-error == "";
+        property <length> hp: 28 * Theme.u;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            hide.running = false; hide.running = true;
+            root.controls = true;
+            if e.text == " " { root.toggle-pause(); return accept; }
+            if e.text == Key.LeftArrow { root.skip(-10); return accept; }
+            if e.text == Key.RightArrow { root.skip(10); return accept; }
+            if e.text == Key.UpArrow { root.set-volume(min(200, volume + 5)); return accept; }
+            if e.text == Key.DownArrow { root.set-volume(max(0, volume - 5)); return accept; }
+            if e.text == "f" { root.full = !root.full; return accept; }
+            if e.text == Key.Escape { if panel != 0 { panel = 0; } else if full { full = false; } else { root.back(); } return accept; }
+            reject
+        }
+        hide := Timer { interval: 3s; running: true; triggered => { if !paused && panel == 0 && player-error == "" { root.controls = false; } } }
+        stage := TouchArea {
+            mouse-cursor: controls ? default : none;
+            property <length> mx: self.mouse-x;
+            property <length> my: self.mouse-y;
+            changed mx => { root.controls = true; hide.running = false; hide.running = true; }
+            changed my => { root.controls = true; hide.running = false; hide.running = true; }
+            clicked => { root.toggle-pause(); }
+            double-clicked => { full = !full; }
+        }
+        if player-loading || player-error != "" : Rectangle {
+            background: black;
+            if has-backdrop : Image { width: 100%; height: 100%; source: backdrop; image-fit: cover; }
+            Rectangle { background: @linear-gradient(180deg, #0000004d 0%, #00000099 35%, #000000cc 70%, #000000e6 100%); }
+            if player-error == "" : VerticalLayout {
+                alignment: center;
+                spacing: 34 * Theme.u;
+                if has-logo : HorizontalLayout { alignment: center; Image { source: logo; height: 150 * Theme.u; width: 460 * Theme.u; image-fit: contain; opacity: 0.8 + 0.2 * sin(mod(animation-tick() / 1ms, 2400) / 2400 * 360deg); } }
+                if !has-logo : Text { text: player-title; color: Theme.text; font-size: 40 * Theme.u; font-weight: 700; horizontal-alignment: center; }
+                HorizontalLayout { alignment: center; Spinner { } }
+            }
+            if player-error != "" : VerticalLayout {
+                alignment: center;
+                spacing: 16 * Theme.u;
+                Text { text: "Playback error"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; horizontal-alignment: center; }
+                HorizontalLayout { alignment: center; Text { width: min(keys.width - 80px, 640 * Theme.u); text: player-error; color: Theme.dim; font-size: 15 * Theme.u; wrap: word-wrap; horizontal-alignment: center; } }
+                HorizontalLayout { alignment: center; Btn { primary: true; text: "Pick another stream"; clicked => { root.back(); } } }
+            }
+        }
+        Rectangle {
+            opacity: shown ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: 160ms; }
+            Rectangle { y: 0; height: 160 * Theme.u; background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%); }
+            Rectangle { y: parent.height - 260 * Theme.u; height: 260 * Theme.u; background: @linear-gradient(180deg, #00000000 0%, #000000cc 100%); }
+            TouchArea { y: parent.height - 78 * Theme.u; height: 78 * Theme.u; }
+            VerticalLayout {
+                x: hp;
+                width: parent.width - 2 * hp;
+                y: parent.height - 78 * Theme.u - self.preferred-height - 20 * Theme.u;
+                height: self.preferred-height;
+                spacing: 4 * Theme.u;
+                Text { text: player-title; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; overflow: elide; }
+                if player-episode != "" : Text { text: player-episode; color: #ffffffe6; font-size: 16 * Theme.u; overflow: elide; }
+                if paused && player-source != "" : Text { text: player-source; color: #ffffffb3; font-size: 13 * Theme.u; font-italic: true; overflow: elide; }
+            }
+            Range {
+                x: hp;
+                y: parent.height - 92 * Theme.u;
+                width: parent.width - 2 * hp;
+                height: 24 * Theme.u;
+                thick: 8 * Theme.u;
+                value: duration > 0 ? position / duration : 0;
+                buffer: duration > 0 ? cached / duration : 0;
+                picked(v) => { root.seek(v * duration); }
+            }
+            HorizontalLayout {
+                x: hp - 10 * Theme.u;
+                y: parent.height - 64 * Theme.u;
+                width: parent.width - 2 * hp + 10 * Theme.u;
+                height: 48 * Theme.u;
+                spacing: 8 * Theme.u;
+                Control { icon: paused ? @image-url("img/play.svg") : @image-url("img/pause.svg"); clicked => { root.toggle-pause(); } }
+                Control { icon: @image-url("img/replay10.svg"); clicked => { root.skip(-10); } }
+                Control { icon: @image-url("img/forward10.svg"); clicked => { root.skip(10); } }
+                if has-next : Control { icon: @image-url("img/skip-next.svg"); clicked => { root.next-episode(); } }
+                Control { icon: @image-url("img/subs.svg"); clicked => { panel = 1; } }
+                Control { icon: @image-url("img/audio.svg"); clicked => { panel = 2; } }
+                Rectangle { horizontal-stretch: 1; }
+                Control { icon: volume == 0 ? @image-url("img/volume-muted.svg") : @image-url("img/volume.svg"); clicked => { root.set-volume(volume == 0 ? 100 : 0); } }
+                Range { width: 150 * Theme.u; value: volume / 200; live: true; picked(v) => { root.set-volume(v * 200); } }
+                Text { text: clock; color: Theme.text; font-size: 16 * Theme.u; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; min-width: 150 * Theme.u; }
+            }
+        }
+        HorizontalLayout {
+            x: parent.width - self.preferred-width - 38 * Theme.u;
+            y: 34 * Theme.u;
+            height: 44 * Theme.u;
+            spacing: 10 * Theme.u;
+            visible: controls && panel == 0;
+            Round { size: 44 * Theme.u; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { full = !full; } }
+            Round { size: 44 * Theme.u; icon: @image-url("img/close.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { root.back(); } }
+        }
+        if panel != 0 : TouchArea {
+            clicked => { panel = 0; }
+            Rectangle { background: #0000008a; }
+            Rectangle {
+                width: min(parent.width * 0.9, 420 * Theme.u);
+                height: min(parent.height * 0.9, 600 * Theme.u, tracks.preferred-height + 84 * Theme.u);
+                border-radius: 24 * Theme.u;
+                border-width: 1px;
+                border-color: #ffffff1f;
+                background: #16171d;
+                clip: true;
+                TouchArea { }
+                Text { x: 24 * Theme.u; y: 22 * Theme.u; text: panel == 1 ? "Subtitles" : "Audio"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+                Round { x: parent.width - 54 * Theme.u; y: 16 * Theme.u; size: 36 * Theme.u; icon-size: 18 * Theme.u; background: #ffffff14; icon: @image-url("img/close.svg"); clicked => { panel = 0; } }
+                ScrollView {
+                    y: 64 * Theme.u;
+                    height: parent.height - self.y - 12 * Theme.u;
+                    content-width: self.visible-width;
+                    content-height: tracks.preferred-height;
+                    tracks := VerticalLayout {
+                        width: parent.visible-width;
+                        height: self.preferred-height;
+                        padding-left: 18 * Theme.u;
+                        padding-right: 18 * Theme.u;
+                        spacing: 6 * Theme.u;
+                        if panel == 1 : Track { text: "Off"; active: sub-off; clicked => { root.pick-sub(0); } }
+                        for t in panel == 1 ? subs : audio : Track { text: t.label; active: t.selected; clicked => { if panel == 1 { root.pick-sub(t.id); } else { root.pick-audio(t.id); } } }
+                        if panel == 1 && addon-subs.length > 0 : Text { text: "From addons"; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; height: 34 * Theme.u; vertical-alignment: center; }
+                        if panel == 1 : VerticalLayout { spacing: 6 * Theme.u; for t in addon-subs : Track { text: t.label; active: t.selected; clicked => { root.pick-addon-sub(t.id); } } }
+                    }
+                }
+            }
+        }
+    }
+
+    if ask-torrents : TouchArea {
+        Rectangle { background: #000000b0; }
+        Rectangle {
+            width: 480 * Theme.u;
+            height: ask.preferred-height;
+            border-radius: 28 * Theme.u;
+            background: #1b1b1b;
+            ask := VerticalLayout {
+                padding: 26 * Theme.u;
+                spacing: 14 * Theme.u;
+                Text { text: "Play torrents directly?"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+                Note { text: "This stream is a torrent. Your PC connects to other people sharing the file, and they can see your IP address. Parts of the file are also uploaded to them while you watch."; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10 * Theme.u;
+                    Btn { text: "Cancel"; clicked => { root.answer-torrents(false); } }
+                    Btn { text: "Allow torrents"; primary: true; clicked => { root.answer-torrents(true); } }
+                }
+            }
+        }
+    }
+
+    if Menu.shown : ActionMenu { width: 100%; height: 100%; }
+
+    if toast != "" : Rectangle {
+        y: parent.height - 78 * Theme.u;
+        height: 44 * Theme.u;
+        width: min(parent.width - 60px, t.preferred-width + 40 * Theme.u);
+        border-radius: 18 * Theme.u;
+        border-width: 1px;
+        border-color: #ffffff1f;
+        background: #161618f0;
+        t := Text { width: parent.width - 36 * Theme.u; text: toast; color: Theme.text; font-size: 14 * Theme.u; font-weight: 600; overflow: elide; horizontal-alignment: center; }
+    }
+}

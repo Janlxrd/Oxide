@@ -75,7 +75,7 @@ pub fn read(dir: &Path, profile: i64) -> Result<Imported> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|url| Entry { url: url.to_string(), enabled: states.get(url).and_then(Value::as_bool).unwrap_or(true), manifest: None })
+        .map(|url| Entry { url: url.to_string(), enabled: states.get(url).and_then(Value::as_bool).unwrap_or(true), manifest: None, local: false })
         .collect();
     let library = list(&json("nuvio_library", "library")?, "items")
         .iter()

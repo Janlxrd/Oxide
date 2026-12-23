@@ -1,5 +1,6 @@
 pub mod addon;
 pub mod engine;
+pub mod images;
 pub mod import;
 pub mod json;
 pub mod player;

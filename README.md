@@ -1,0 +1,58 @@
+# Oxide
+
+A native Windows client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), written in Rust. It uses your Nuvio account and your Stremio addons, and it opens faster than the official desktop app.
+
+Oxide is a fan project. It is not made or supported by the Nuvio team.
+
+## Speed
+
+Three starts of each app on the same PC (i7-7700, GTX 1080, 16 GB):
+
+| | Oxide | Nuvio desktop |
+|---|---|---|
+| Window shows | 0.3 to 2.7 s | 3.9 to 9.3 s |
+| Posters show | 0.8 to 2.8 s | 8.7 to 14.5 s |
+| Memory after opening | about 255 MB | 660 to 730 MB |
+
+Oxide has fewer features, which is part of the difference.
+
+## What it does
+
+- Home with Continue Watching and your addon catalogs, search, details, and library
+- Streams from your Stremio addons, played with mpv
+- Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
+- Right-click menus to add to your library, mark as watched, or start from the beginning
+- Import from the Nuvio app on the same PC
+
+## What it doesn't do
+
+- Sync is one way. Oxide copies from your Nuvio account and never writes to it.
+- No Trakt, Simkl, Usenet, watch parties, downloads, or plugins.
+- Profiles with a PIN are not supported.
+- Direct torrent playback is off until you allow it, and it has not been tested much.
+
+Oxide does not host or provide any content. What you see depends on the addons you add.
+
+## Install
+
+Download the zip from [Releases](https://github.com/Janlxrd/Oxide/releases), extract it, and run `Oxide.exe`. Keep the DLL files next to it. The app is not signed, so Windows may show a warning the first time.
+
+Settings are stored in `%LOCALAPPDATA%\NuvioRs`. Your login is kept in Windows Credential Manager.
+
+## Build
+
+You need Rust and the Visual Studio C++ build tools.
+
+```
+cargo build --release
+```
+
+Then copy `libmpv-2.dll` and `nuvio_engine.dll` from a release next to `target/release/Oxide.exe`. For debug builds and `cargo test`, put them in a `runtime` folder in the project. The tests also need `ffmpeg` on your path.
+
+## Credits
+
+- [NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop) (GPL-3.0): the design, icons, and behavior Oxide is ported from, and the torrent engine
+- [mpv](https://github.com/mpv-player/mpv): video playback. Releases include libmpv v0.40.0-465-gf6c116491.
+- [Slint](https://github.com/slint-ui/slint): the interface toolkit
+
+Licensed under [GPL-3.0](LICENSE).

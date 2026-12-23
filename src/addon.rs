@@ -20,6 +20,8 @@ pub struct Catalog {
     pub id: String,
     pub name: String,
     pub extras: Vec<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
     pub required: Vec<String>,
 }
 
@@ -128,15 +130,19 @@ impl Manifest {
                 let (id, kind) = (text(c, "id")?, text(c, "type")?);
                 let mut extras = texts(c, "extraSupported");
                 let mut required = texts(c, "extraRequired");
+                let mut genres = vec![];
                 for e in list(c, "extra") {
                     if let Some(name) = text(e, "name") {
+                        if name == "genre" {
+                            genres = texts(e, "options");
+                        }
                         if flag(e, "isRequired") {
                             required.push(name.clone());
                         }
                         extras.push(name);
                     }
                 }
-                Some(Catalog { name: text(c, "name").unwrap_or_else(|| id.clone()), id, kind, extras, required })
+                Some(Catalog { name: text(c, "name").unwrap_or_else(|| id.clone()), id, kind, extras, genres, required })
             })
             .collect();
         Ok(Self {

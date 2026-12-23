@@ -1,0 +1,446 @@
+use crate::core::{Core, Target, now_ms, post};
+use crate::{App, Page, TrackRow};
+use anyhow::{Result, anyhow};
+use nuvio::engine::Engine;
+use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
+use nuvio::store::Progress;
+use nuvio::stream::{Source, Stream, Subtitle, next_match};
+use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+thread_local! {
+    static MPV: RefCell<Option<Arc<Mpv>>> = const { RefCell::new(None) };
+    static RENDERER: RefCell<Option<Renderer>> = const { RefCell::new(None) };
+    static ACTIVE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+fn keep_awake(on: bool) {
+    unsafe { SetThreadExecutionState(if on { 0x8000_0003 } else { 0x8000_0000 }) };
+}
+
+pub struct Session {
+    remote: Remote,
+    serial: u64,
+    stream: Option<Stream>,
+    pending: Option<Media>,
+    snapshot: Snapshot,
+    subtitles: Vec<Subtitle>,
+    picked_subtitle: Option<usize>,
+    id: u64,
+    saved_at: i64,
+    ended: bool,
+}
+
+fn library(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let near = exe.parent()?.join(name);
+    #[cfg(debug_assertions)]
+    let near = if near.is_file() { near } else { PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/runtime")).join(name) };
+    near.is_file().then_some(near)
+}
+
+fn renderer_ready() -> bool {
+    MPV.with_borrow(|m| RENDERER.with_borrow(|r| matches!((m, r), (Some(m), Some(r)) if Arc::ptr_eq(m, r.mpv()))))
+}
+
+pub fn attach(ui: &App) -> Result<()> {
+    let weak = ui.as_weak();
+    ui.window()
+        .set_rendering_notifier(move |state, api| match state {
+            RenderingState::BeforeRendering => {
+                if RENDERER.with_borrow(Option::is_some) && !(ACTIVE.get() && renderer_ready()) {
+                    let old = RENDERER.take().map(|r| r.mpv().clone());
+                    std::thread::spawn(move || drop(old));
+                }
+                let Some(ui) = weak.upgrade().filter(|_| ACTIVE.get()) else { return };
+                if RENDERER.with_borrow(Option::is_none)
+                    && let (Some(mpv), GraphicsAPI::NativeOpenGL { get_proc_address }) = (MPV.with_borrow(Clone::clone), api)
+                {
+                    let (weak, queued) = (ui.as_weak(), Arc::new(AtomicBool::new(false)));
+                    let redraw = Box::new(move || {
+                        if !queued.swap(true, Ordering::AcqRel) {
+                            let queued = queued.clone();
+                            let _ = weak.upgrade_in_event_loop(move |ui| {
+                                queued.store(false, Ordering::Release);
+                                ui.window().request_redraw();
+                            });
+                        }
+                    });
+                    match Renderer::new(mpv, get_proc_address, redraw) {
+                        Ok(r) => {
+                            RENDERER.set(Some(r));
+                            post(Core::flush_media);
+                        }
+                        Err(e) => {
+                            ACTIVE.set(false);
+                            post(move |c| c.ui.set_player_error(e.to_string().into()));
+                        }
+                    }
+                }
+                let size = ui.window().size();
+                RENDERER.with_borrow(|r| {
+                    if let Some(r) = r {
+                        r.draw(size.width, size.height);
+                    }
+                });
+            }
+            RenderingState::RenderingTeardown => RENDERER.set(None),
+            _ => {}
+        })
+        .map_err(|e| anyhow!("{e}"))
+}
+
+pub fn detach() {
+    ACTIVE.set(false);
+    RENDERER.set(None);
+    MPV.set(None);
+}
+
+fn time(s: f64) -> String {
+    let s = s.max(0.0) as i64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+pub fn language_codes(code: &str) -> Vec<String> {
+    const GROUPS: &[&[&str]] = &[
+        &["en", "eng"],
+        &["sk", "slk", "slo"],
+        &["cs", "ces", "cze"],
+        &["de", "deu", "ger"],
+        &["fr", "fra", "fre"],
+        &["es", "spa"],
+        &["it", "ita"],
+        &["pl", "pol"],
+        &["pt", "por", "pob"],
+        &["ru", "rus"],
+        &["hu", "hun"],
+        &["uk", "ukr"],
+        &["nl", "nld", "dut"],
+        &["ja", "jpn"],
+        &["ko", "kor"],
+        &["zh", "zho", "chi"],
+    ];
+    let code = code.trim().to_lowercase();
+    let base = code.split(['-', '_']).next().unwrap_or_default();
+    match GROUPS.iter().find(|g| g.contains(&base)) {
+        Some(g) => g.iter().map(|s| s.to_string()).collect(),
+        None if base.is_empty() => vec![],
+        None => vec![base.to_string()],
+    }
+}
+
+impl Core {
+    fn session(&mut self) -> Result<&mut Session> {
+        if self.player.is_none() {
+            let serial = self.start_id.load(Ordering::SeqCst);
+            let dll = library("libmpv-2.dll").ok_or_else(|| anyhow!("libmpv-2.dll is missing"))?;
+            let mpv = Mpv::open(&dll)?;
+            let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
+            MPV.set(Some(mpv));
+            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, id: 0, saved_at: 0, ended: false });
+        }
+        Ok(self.player.as_mut().unwrap())
+    }
+
+    fn send(&self, cmd: Command) {
+        if let Some(p) = &self.player {
+            p.remote.send(cmd);
+        }
+    }
+
+    pub fn play(&mut self, stream: Stream) {
+        let Some(target) = self.target.clone() else { return };
+        let id = self.start_id.fetch_add(1, Ordering::SeqCst) + 1;
+        self.record_progress();
+        match self.session() {
+            Ok(s) => {
+                s.remote.send(Command::Stop);
+                s.id = id;
+                s.stream = Some(stream.clone());
+                s.pending = None;
+                s.snapshot = Snapshot::default();
+                s.subtitles.clear();
+                s.picked_subtitle = None;
+                s.ended = false;
+            }
+            Err(e) => return self.toast(e.to_string()),
+        }
+        self.ui.set_player_title(target.meta.name.as_str().into());
+        self.ui.set_player_episode(target.episode().into());
+        self.ui.set_player_source(format!("{}  {}", stream.addon, stream.name.replace('\n', " ")).into());
+        self.ui.set_player_error("".into());
+        self.ui.set_player_loading(true);
+        self.ui.set_paused(false);
+        self.ui.set_position(0.0);
+        self.ui.set_duration(0.0);
+        self.ui.set_cached(0.0);
+        self.ui.set_clock("".into());
+        self.ui.set_controls(true);
+        self.ui.set_panel(0);
+        self.ui.set_addon_subs(ModelRc::default());
+        self.ui.set_has_next(self.following().is_some());
+        self.go(Page::Player);
+        keep_awake(true);
+        ACTIVE.set(true);
+        self.load_subtitles(id, stream.subtitles.clone());
+        match stream.source.clone() {
+            Source::Torrent { hash, file_idx, trackers } => {
+                let (engine, dir, current) = (self.engine.clone(), self.dir.clone(), self.start_id.clone());
+                self.rt.spawn_blocking(move || {
+                    let opened = engine.map_or_else(|| library("nuvio_engine.dll").ok_or_else(|| anyhow!("nuvio_engine.dll is missing")).and_then(|dll| Engine::open(&dll, &dir)).map(Arc::new), Ok);
+                    let engine = match opened {
+                        Ok(e) => e,
+                        Err(e) => return post(move |c| c.playback_failed(id, e.to_string())),
+                    };
+                    let keep = engine.clone();
+                    post(move |c| c.engine = Some(keep));
+                    let got = engine.start(&hash, file_idx, stream.filename.as_deref(), &trackers, &|| current.load(Ordering::SeqCst) != id);
+                    post(move |c| match got {
+                        Ok(url) => c.load_media(id, url, vec![]),
+                        Err(e) => c.playback_failed(id, e.to_string()),
+                    });
+                });
+            }
+            Source::Direct(url) => self.load_media(id, url, stream.headers),
+            _ => {}
+        }
+    }
+
+    fn load_media(&mut self, id: u64, url: String, headers: Vec<(String, String)>) {
+        let video = self.target.as_ref().map(|t| t.id().to_string()).unwrap_or_default();
+        let start_ms = self.state.progress.get(&video).filter(|p| !p.finished() && self.restart.as_ref() != Some(&video)).map_or(0, |p| p.position_ms);
+        let (audio, sub) = (language_codes(&self.state.audio_lang).join(","), language_codes(&self.state.sub_lang).join(","));
+        let Some(s) = self.player.as_mut().filter(|s| s.id == id) else { return };
+        s.pending = Some(Media { url, headers, start_ms, audio_lang: audio, sub_lang: sub });
+        if renderer_ready() {
+            self.flush_media();
+        } else {
+            self.ui.window().request_redraw();
+        }
+    }
+
+    pub fn flush_media(&mut self) {
+        let (volume, size) = (self.state.volume, self.state.sub_size);
+        let Some(s) = self.player.as_mut() else { return };
+        if let Some(m) = s.pending.take() {
+            s.remote.send(Command::Volume(volume));
+            s.remote.send(Command::SubtitleSize(size));
+            s.remote.send(Command::Load(m));
+        }
+        self.place_subtitles();
+    }
+
+    pub fn place_subtitles(&self) {
+        self.send(Command::SubtitlePosition(if self.ui.get_controls() { 84 } else { 100 }));
+    }
+
+    fn playback_failed(&mut self, id: u64, why: String) {
+        if self.player.as_ref().is_some_and(|s| s.id == id) && self.ui.get_page() == Page::Player {
+            self.ui.set_player_loading(false);
+            self.ui.set_player_error(format!("This stream didn't play: {why}").into());
+        }
+    }
+
+    fn player_update(&mut self, serial: u64, now: Snapshot) {
+        if self.ui.get_page() != Page::Player || self.player.as_ref().is_none_or(|s| s.serial != serial) {
+            return;
+        }
+        let Some(s) = self.player.as_mut() else { return };
+        let id = s.id;
+        let before = std::mem::replace(&mut s.snapshot, now.clone());
+        if let Some(e) = now.error {
+            return self.playback_failed(id, e);
+        }
+        if !now.loaded {
+            return;
+        }
+        self.ui.set_player_loading(now.buffering);
+        self.ui.set_paused(now.paused);
+        self.ui.set_position(now.position as f32);
+        self.ui.set_duration(now.duration as f32);
+        self.ui.set_cached(now.cached_until as f32);
+        self.ui.set_clock(format!("{} / {}", time(now.position), time(now.duration)).into());
+        if before.tracks != now.tracks {
+            let rows = |kind: &str| ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == kind).map(|t| TrackRow { id: t.id as i32, label: t.label.as_str().into(), selected: t.selected }).collect::<Vec<_>>()));
+            self.ui.set_audio(rows("audio"));
+            let subs = rows("sub");
+            self.ui.set_sub_off(!subs.iter().any(|t| t.selected));
+            self.ui.set_subs(subs);
+        }
+        if before.paused != now.paused {
+            keep_awake(!now.paused);
+            if now.paused {
+                self.record_progress();
+            }
+        }
+        let due = self.player.as_ref().is_some_and(|s| now_ms() - s.saved_at > 10_000);
+        if due {
+            self.record_progress();
+        }
+        let first_end = self.player.as_mut().is_some_and(|s| now.ended && !std::mem::replace(&mut s.ended, now.ended));
+        if first_end {
+            self.record_progress();
+            if self.state.autoplay_next && self.following().is_some() {
+                self.next_episode();
+            }
+        }
+    }
+
+    fn record_progress(&mut self) {
+        let (Some(t), Some(s)) = (self.target.clone(), self.player.as_mut()) else { return };
+        if !s.snapshot.loaded || s.snapshot.duration < 1.0 || s.snapshot.position < 1.0 {
+            return;
+        }
+        s.saved_at = now_ms();
+        let p = Progress {
+            content_id: t.meta.id.clone(),
+            kind: t.meta.kind.clone(),
+            video_id: t.id().to_string(),
+            name: t.meta.name.clone(),
+            poster: t.meta.poster.clone(),
+            background: t.meta.background.clone(),
+            season: t.video.as_ref().map(|v| v.season),
+            episode: t.video.as_ref().map(|v| v.episode),
+            episode_title: t.video.as_ref().map(|v| v.title.clone()),
+            position_ms: (s.snapshot.position * 1000.0) as i64,
+            duration_ms: (s.snapshot.duration * 1000.0) as i64,
+            updated_ms: now_ms(),
+        };
+        self.restart = None;
+        if p.finished() {
+            self.mark_watched(&t);
+        }
+        self.state.progress.insert(p.video_id.clone(), p);
+        self.save();
+    }
+
+    pub fn stop_playback(&mut self) {
+        if !ACTIVE.get() {
+            return;
+        }
+        self.record_progress();
+        self.start_id.fetch_add(1, Ordering::SeqCst);
+        ACTIVE.set(false);
+        keep_awake(false);
+        MPV.set(None);
+        let old = self.player.take();
+        std::thread::spawn(move || drop(old));
+        self.ui.window().request_redraw();
+        if let Some(engine) = self.engine.clone() {
+            self.rt.spawn_blocking(move || engine.stop());
+        }
+        self.ui.set_full(false);
+        self.ui.set_panel(0);
+        self.ui.set_player_error("".into());
+    }
+
+    fn following(&self) -> Option<Target> {
+        let t = self.target.as_ref()?;
+        let next = t.meta.next_video(&t.video.as_ref()?.id)?.clone();
+        Some(Target { meta: t.meta.clone(), video: Some(next) })
+    }
+
+    pub fn next_episode(&mut self) {
+        let (Some(next), Some(previous)) = (self.following(), self.player.as_ref().and_then(|s| s.stream.clone())) else { return };
+        self.record_progress();
+        let id = self.start_id.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(s) = self.player.as_mut() {
+            s.id = id;
+            s.snapshot = Snapshot::default();
+            s.remote.send(Command::Stop);
+        }
+        self.ui.set_player_episode(next.episode().into());
+        self.ui.set_player_loading(true);
+        let source = self.state.manifests().into_iter().find(|m| m.name == previous.addon);
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            let streams = match &source {
+                Some(m) => client.streams(m, &next.meta.kind, next.id()).await.unwrap_or_default(),
+                None => vec![],
+            };
+            let found = next_match(&streams, &previous).cloned();
+            post(move |c| {
+                if c.start_id.load(Ordering::SeqCst) != id {
+                    return;
+                }
+                match found {
+                    Some(s) => {
+                        c.target = Some(next);
+                        c.play(s);
+                    }
+                    None => {
+                        c.back();
+                        if c.ui.get_page() == Page::Streams {
+                            c.back();
+                        }
+                        c.open_streams(next);
+                    }
+                }
+            });
+        });
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.send(Command::Pause(!self.ui.get_paused()));
+    }
+
+    pub fn seek(&mut self, to: f64) {
+        if let Some(s) = self.player.as_mut() {
+            s.ended = false;
+            s.remote.send(Command::Seek(to.max(0.0)));
+        }
+    }
+
+    pub fn skip(&mut self, by: f64) {
+        let at = self.player.as_ref().map_or(0.0, |s| s.snapshot.position);
+        self.seek(at + by);
+    }
+
+    pub fn set_volume(&mut self, v: f64) {
+        self.state.volume = v.clamp(0.0, 200.0);
+        self.ui.set_volume(self.state.volume as f32);
+        self.send(Command::Volume(self.state.volume));
+    }
+
+    pub fn pick_audio(&mut self, id: i64) {
+        self.send(Command::Audio(id));
+    }
+
+    pub fn pick_sub(&mut self, id: i64) {
+        self.send(Command::Subtitle((id >= 0).then_some(id)));
+        if let Some(s) = self.player.as_mut() {
+            s.picked_subtitle = None;
+        }
+        self.show_addon_subtitles();
+    }
+
+    pub fn pick_addon_sub(&mut self, i: usize) {
+        let Some(s) = self.player.as_mut() else { return };
+        let Some(sub) = s.subtitles.get(i).cloned() else { return };
+        s.picked_subtitle = Some(i);
+        s.remote.send(Command::AddSubtitle(sub.url, sub.lang));
+        self.show_addon_subtitles();
+    }
+
+    pub fn set_addon_subtitles(&mut self, id: u64, all: Vec<Subtitle>) {
+        let wanted = language_codes(&self.state.sub_lang);
+        let Some(s) = self.player.as_mut().filter(|s| s.id == id) else { return };
+        let matches = |x: &Subtitle| language_codes(&x.lang).iter().any(|c| wanted.contains(c));
+        s.subtitles = if all.iter().any(matches) { all.into_iter().filter(matches).take(40).collect() } else { all.into_iter().take(40).collect() };
+        self.show_addon_subtitles();
+    }
+
+    fn show_addon_subtitles(&mut self) {
+        let Some(s) = self.player.as_ref() else { return };
+        let rows: Vec<TrackRow> = s.subtitles.iter().enumerate().map(|(i, x)| TrackRow { id: i as i32, label: format!("{} {}", x.lang, i + 1).into(), selected: s.picked_subtitle == Some(i) }).collect();
+        self.ui.set_addon_subs(ModelRc::new(VecModel::from(rows)));
+    }
+}

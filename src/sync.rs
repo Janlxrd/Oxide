@@ -177,7 +177,7 @@ impl Account {
         Ok(Pulled {
             addons: list(&rows, "rows")
                 .iter()
-                .filter_map(|a| Some(Entry { url: text(a, "url")?, enabled: a.get("enabled").and_then(Value::as_bool).unwrap_or(true), manifest: None }))
+                .filter_map(|a| Some(Entry { url: text(a, "url")?, enabled: a.get("enabled").and_then(Value::as_bool).unwrap_or(true), manifest: None, local: false }))
                 .collect(),
             library: library
                 .iter()

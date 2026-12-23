@@ -1,0 +1,1699 @@
+use crate::{AddonRow, App, Details, Episode, FeedRow, Hero, Menu, MenuItem, Page, Poster, StreamRow, playback};
+use anyhow::{Result, anyhow};
+use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
+use nuvio::engine::Engine;
+use nuvio::images::{Images, Pixels, blurred, cache_name};
+use nuvio::import;
+use nuvio::store::{Entry, Progress, State, secret, set_secret, watched_key};
+use nuvio::stream::{Source, Stream, Subtitle};
+use nuvio::sync::{Account, OFFICIAL, Profile, Pulled, SignInNeeded};
+use serde::{Serialize, de::DeserializeOwned};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const ROW_ITEMS: usize = 30;
+const CONTINUE: &str = "continue";
+const HEROES: usize = 8;
+const POSTER: (u32, u32) = (240, 360);
+const SCREEN: (u32, u32) = (1920, 1080);
+
+thread_local! {
+    static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+}
+
+pub fn with(f: impl FnOnce(&mut Core)) {
+    CORE.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            f(c);
+        }
+    });
+}
+
+pub fn post(f: impl FnOnce(&mut Core) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with(f));
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    Home,
+    Search,
+    Library,
+}
+
+struct Line {
+    key: String,
+    source: Option<(Manifest, Catalog)>,
+    metas: Vec<Meta>,
+    items: Rc<VecModel<Poster>>,
+    fetched: bool,
+    images: bool,
+}
+
+struct Feed {
+    rows: Rc<VecModel<FeedRow>>,
+    lines: Vec<Line>,
+}
+
+#[derive(Clone)]
+pub struct Target {
+    pub meta: Meta,
+    pub video: Option<Video>,
+}
+
+impl Target {
+    pub fn id(&self) -> &str {
+        self.video.as_ref().map_or(&self.meta.id, |v| &v.id)
+    }
+
+    pub fn episode(&self) -> String {
+        self.video.as_ref().map_or(String::new(), |v| format!("S{} E{} - {}", v.season, v.episode, v.title))
+    }
+}
+
+enum Slot {
+    Feed(Which, String, usize),
+    Grid(u64, usize),
+    Episode(u64, usize),
+    Backdrop(u64),
+    Logo(u64),
+    Menu(u64),
+    Behind(u64),
+}
+
+#[derive(Clone)]
+enum Action {
+    Open(Meta),
+    Restart(Target),
+    Save(Meta),
+    MarkTitle(Meta, bool),
+    Mark(Rc<Meta>, Vec<Video>, bool),
+    Dismiss(String),
+}
+
+type Choice = (&'static str, String, Action);
+
+struct Found {
+    addon: String,
+    streams: Vec<Stream>,
+}
+
+pub struct Core {
+    pub ui: App,
+    pub rt: tokio::runtime::Handle,
+    pub http: reqwest::Client,
+    pub client: Client,
+    pub state: State,
+    pub dir: PathBuf,
+    pub player: Option<playback::Session>,
+    pub engine: Option<Arc<Engine>>,
+    pub start_id: Arc<AtomicU64>,
+    images: Images,
+    account: Option<Arc<Account>>,
+    profiles: Vec<Profile>,
+    home: Feed,
+    results: Feed,
+    history: Vec<Page>,
+    generation: u64,
+    detail_gen: u64,
+    grid_gen: u64,
+    hero_gen: u64,
+    search_gen: u64,
+    stream_gen: u64,
+    toast_gen: u64,
+    grid: Rc<VecModel<Poster>>,
+    grid_source: Option<(Manifest, Catalog)>,
+    grid_genre: Option<String>,
+    library: Feed,
+    library_sort: i32,
+    heroes: Vec<Meta>,
+    discover: Vec<(String, Vec<(Manifest, Catalog)>)>,
+    metas: HashMap<String, Rc<Meta>>,
+    detail: Option<Meta>,
+    seasons: Vec<i64>,
+    episodes: Rc<VecModel<Episode>>,
+    pub target: Option<Target>,
+    listed: Option<Target>,
+    found: Vec<Option<Found>>,
+    failed: usize,
+    stream_filter: Option<String>,
+    shown_streams: Vec<Stream>,
+    waiting_torrent: Option<Stream>,
+    grid_metas: Vec<Meta>,
+    menu: Vec<Action>,
+    menu_gen: u64,
+    pub restart: Option<String>,
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+fn day_number(date: &str) -> Option<i64> {
+    let mut parts = date.get(..10)?.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
+}
+
+fn pretty_date(date: &str) -> Option<String> {
+    let mut parts = date.get(..10)?.split('-');
+    let (y, m, d) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<u8>().ok()?);
+    let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].get(m.checked_sub(1)?)?;
+    Some(format!("{month} {d}, {y}"))
+}
+
+fn airs(v: &Video) -> Option<String> {
+    let days = day_number(v.released.as_deref()?)? - now_ms() / 86_400_000;
+    Some(if days <= 1 { "Airs tomorrow".into() } else { format!("Airs in {days} days") })
+}
+
+fn facts(m: &Meta, genres: usize) -> String {
+    let mut out: Vec<String> = m.genres.iter().take(genres).cloned().collect();
+    out.extend(m.runtime.as_deref().filter(|r| !r.is_empty()).map(runtime));
+    out.extend(m.release_info.clone().filter(|r| !r.is_empty()));
+    out.join(" • ")
+}
+
+fn runtime(text: &str) -> String {
+    match text.trim().trim_end_matches("min").trim_end_matches('m').trim().parse::<u32>() {
+        Ok(n) if n >= 60 => format!("{}h {}m", n / 60, n % 60),
+        Ok(n) => format!("{n}m"),
+        Err(_) => text.into(),
+    }
+}
+
+fn hex(color: &str) -> Color {
+    let n = u32::from_str_radix(color.trim_start_matches('#').get(..6).unwrap_or(""), 16).unwrap_or(0x1e88e5);
+    Color::from_argb_encoded(0xff00_0000 | n)
+}
+
+fn today() -> String {
+    let days = now_ms() / 86_400_000 + 719_468;
+    let era = days / 146_097;
+    let doe = days - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{:02}-{:02}", yoe + era * 400 + i64::from(month <= 2), month, doy - (153 * mp + 2) / 5 + 1)
+}
+
+fn released(v: &Video) -> bool {
+    v.released.as_deref().is_none_or(|r| r.get(..10).unwrap_or(r) <= today().as_str())
+}
+
+fn main_episodes(meta: &Meta) -> Vec<Video> {
+    meta.videos.iter().filter(|v| v.season != 0 && released(v)).cloned().collect()
+}
+
+fn picture(p: Pixels) -> Image {
+    Image::from_rgba8(SharedPixelBuffer::clone_from_slice(&p.rgba, p.width, p.height))
+}
+
+fn read_cache<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(dir.join("cache").join(cache_name(key))).ok()?).ok()
+}
+
+fn write_cache<T: Serialize>(dir: &Path, key: &str, value: &T) {
+    let cache = dir.join("cache");
+    if std::fs::create_dir_all(&cache).is_ok()
+        && let Ok(bytes) = serde_json::to_vec(value)
+    {
+        let _ = std::fs::write(cache.join(cache_name(key)), bytes);
+    }
+}
+
+fn seen(id: &str, state: &State) -> bool {
+    state.watched.contains(id) || state.progress.get(id).is_some_and(Progress::finished)
+}
+
+fn season_name(season: i64) -> String {
+    if season == 0 { "Specials".into() } else { format!("Season {season}") }
+}
+
+fn poster(m: &Meta, state: &State) -> Poster {
+    let watched = seen(&m.id, state);
+    Poster { id: m.id.as_str().into(), kind: m.kind.as_str().into(), title: m.name.as_str().into(), note: m.release_info.clone().unwrap_or_default().into(), watched, ..Default::default() }
+}
+
+fn catalog_key(m: &Manifest, c: &Catalog) -> String {
+    format!("{}:{}:{}", m.id, c.kind, c.id)
+}
+
+fn kind_name(kind: &str) -> String {
+    match kind {
+        "movie" => "Movies".into(),
+        "series" => "Series".into(),
+        other => other.chars().take(1).flat_map(char::to_uppercase).chain(other.chars().skip(1)).collect(),
+    }
+}
+
+async fn find_meta(client: &Client, manifests: &[Manifest], dir: &Path, kind: &str, id: &str) -> Result<Meta> {
+    let mut last = anyhow!("None of your addons has details for this title");
+    for m in manifests.iter().filter(|m| m.supports("meta", kind, id)) {
+        match client.meta(m, kind, id).await {
+            Ok(meta) => {
+                write_cache(dir, &format!("meta:{kind}:{id}"), &meta);
+                return Ok(meta);
+            }
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+fn feed() -> Feed {
+    Feed { rows: Rc::new(VecModel::default()), lines: vec![] }
+}
+
+impl Core {
+    pub fn install(ui: App, rt: tokio::runtime::Handle, dir: PathBuf, state: State) -> Result<()> {
+        let http = {
+            let _guard = rt.enter();
+            reqwest::Client::builder().user_agent("NuvioRs/0.1").connect_timeout(std::time::Duration::from_secs(10)).build()?
+        };
+        let core = Self {
+            images: Images::new(http.clone(), &dir.join("images")),
+            client: Client::new(http.clone()),
+            ui,
+            rt,
+            http,
+            state,
+            dir,
+            player: None,
+            engine: None,
+            start_id: Arc::default(),
+            account: None,
+            profiles: vec![],
+            home: feed(),
+            results: feed(),
+            history: vec![],
+            generation: 0,
+            detail_gen: 0,
+            grid_gen: 0,
+            hero_gen: 0,
+            search_gen: 0,
+            stream_gen: 0,
+            toast_gen: 0,
+            grid: Rc::new(VecModel::default()),
+            grid_source: None,
+            grid_genre: None,
+            library: feed(),
+            library_sort: 0,
+            heroes: vec![],
+            discover: vec![],
+            metas: HashMap::new(),
+            detail: None,
+            seasons: vec![],
+            episodes: Rc::new(VecModel::default()),
+            target: None,
+            listed: None,
+            found: vec![],
+            failed: 0,
+            stream_filter: None,
+            shown_streams: vec![],
+            waiting_torrent: None,
+            grid_metas: vec![],
+            menu: vec![],
+            menu_gen: 0,
+            restart: None,
+        };
+        core.ui.set_home(ModelRc::from(core.home.rows.clone()));
+        core.ui.set_results(ModelRc::from(core.results.rows.clone()));
+        core.ui.set_grid(ModelRc::from(core.grid.clone()));
+        core.ui.set_library(ModelRc::from(core.library.rows.clone()));
+        core.ui.set_episodes(ModelRc::from(core.episodes.clone()));
+        CORE.with(|c| *c.borrow_mut() = Some(core));
+        Ok(())
+    }
+
+    pub fn start(&mut self) {
+        self.ui.set_version(env!("CARGO_PKG_VERSION").into());
+        self.ui.set_can_import(import::nuvio_dir().join("nuvio_addons.properties").exists());
+        self.show_settings();
+        self.rebuild_home();
+        self.refresh_manifests();
+        let images = self.images.clone();
+        self.rt.spawn_blocking(move || images.trim());
+        if let Some(token) = secret("refresh_token") {
+            self.connect(Some(token), None);
+        }
+    }
+
+    fn next_gen(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = self.state.save(&self.dir) {
+            eprintln!("saving failed: {e}");
+        }
+    }
+
+    pub fn change(&mut self, f: impl FnOnce(&mut State)) {
+        f(&mut self.state);
+        self.save();
+        self.show_settings();
+    }
+
+    pub fn toast(&mut self, text: impl Into<SharedString>) {
+        self.toast_gen = self.next_gen();
+        let id = self.toast_gen;
+        self.ui.set_toast(text.into());
+        self.rt.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            post(move |c| {
+                if c.toast_gen == id {
+                    c.ui.set_toast("".into());
+                }
+            });
+        });
+    }
+
+    pub fn go(&mut self, page: Page) {
+        let from = self.ui.get_page();
+        if from != page {
+            self.history.push(from);
+        }
+        self.ui.set_page(page);
+    }
+
+    pub fn nav(&mut self, page: Page) {
+        self.history.clear();
+        self.ui.set_section(page);
+        self.ui.set_page(page);
+        match page {
+            Page::Library => self.show_library(),
+            Page::Home => self.refresh_continue(),
+            Page::Search if self.ui.get_searched().is_empty() => self.discover(0, 0, 0),
+            _ => {}
+        }
+    }
+
+    pub fn back(&mut self) {
+        let from = self.ui.get_page();
+        if from == Page::Player {
+            self.stop_playback();
+        }
+        let to = self.history.pop().unwrap_or(self.ui.get_section());
+        self.ui.set_page(to);
+        if to == Page::Details {
+            self.show_details();
+        }
+        if to == Page::Home {
+            self.refresh_continue();
+        }
+        if to == Page::Library {
+            self.show_library();
+        }
+    }
+
+    fn feed(&mut self, which: Which) -> &mut Feed {
+        match which {
+            Which::Home => &mut self.home,
+            Which::Search => &mut self.results,
+            Which::Library => &mut self.library,
+        }
+    }
+
+    fn image(&self, url: Option<&String>, size: (u32, u32), slot: Slot) {
+        self.first_image(url.cloned().into_iter().collect(), size, slot);
+    }
+
+    fn first_image(&self, urls: Vec<String>, size: (u32, u32), slot: Slot) {
+        let images = self.images.clone();
+        self.rt.spawn(async move {
+            for url in urls.iter().filter(|u| u.starts_with("http")) {
+                if let Ok(p) = images.get(url, size.0, size.1).await {
+                    return post(move |c| c.place(slot, p));
+                }
+            }
+        });
+    }
+
+    fn place(&mut self, slot: Slot, p: Pixels) {
+        let fill = |model: &VecModel<Poster>, i: usize, p: Pixels| {
+            if let Some(mut row) = model.row_data(i) {
+                row.image = picture(p);
+                row.ready = true;
+                model.set_row_data(i, row);
+            }
+        };
+        match slot {
+            Slot::Feed(which, key, i) => {
+                if let Some(line) = self.feed(which).lines.iter().find(|l| l.key == key && l.images) {
+                    fill(&line.items, i, p);
+                }
+            }
+            Slot::Grid(id, i) if id == self.grid_gen => fill(&self.grid, i, p),
+            Slot::Episode(id, i) if id == self.detail_gen => {
+                if let Some(mut row) = self.episodes.row_data(i) {
+                    row.image = picture(p);
+                    row.ready = true;
+                    self.episodes.set_row_data(i, row);
+                }
+            }
+            Slot::Backdrop(id) if id == self.detail_gen => {
+                self.ui.set_backdrop(picture(p));
+                self.ui.set_has_backdrop(true);
+            }
+            Slot::Logo(id) if id == self.detail_gen => {
+                self.ui.set_logo(picture(p));
+                self.ui.set_has_logo(true);
+            }
+            Slot::Behind(id) if id == self.menu_gen => {
+                self.ui.global::<Menu>().set_behind(picture(p));
+                self.ui.global::<Menu>().set_backdrop(true);
+            }
+            Slot::Menu(id) if id == self.menu_gen => {
+                self.ui.global::<Menu>().set_image(picture(p));
+                self.ui.global::<Menu>().set_ready(true);
+            }
+            _ => {}
+        }
+    }
+
+    fn rebuild_home(&mut self) {
+        let manifests = self.state.manifests();
+        self.ui.set_empty(self.state.addons.is_empty());
+        let mut wanted: Vec<(String, String, Manifest, Catalog)> = vec![];
+        let mut seen = HashSet::new();
+        for m in &manifests {
+            for c in m.home_catalogs() {
+                let key = catalog_key(m, c);
+                if seen.insert(key.clone()) {
+                    wanted.push((key, format!("{} - {}", c.name, kind_name(&c.kind)), m.clone(), c.clone()));
+                }
+            }
+        }
+        let order: HashMap<&str, (usize, bool, &str)> =
+            self.state.rows.iter().enumerate().map(|(i, (k, on, title))| (k.as_str(), (i, *on, title.as_str()))).collect();
+        wanted.retain(|w| order.get(w.0.as_str()).is_none_or(|o| o.1));
+        wanted.sort_by_key(|w| order.get(w.0.as_str()).map_or(usize::MAX, |o| o.0));
+        let mut old: Vec<Line> = std::mem::take(&mut self.home.lines);
+        let mut rows = vec![];
+        let take = |old: &mut Vec<Line>, key: &str| old.iter().position(|l| l.key == key).map(|i| old.swap_remove(i));
+        let new = |key: String| Line { key, source: None, metas: vec![], items: Rc::new(VecModel::default()), fetched: false, images: false };
+        let line = take(&mut old, CONTINUE).unwrap_or_else(|| new(CONTINUE.into()));
+        rows.push(FeedRow { title: "Continue Watching".into(), wide: true, items: ModelRc::from(line.items.clone()), ..Default::default() });
+        self.home.lines.push(line);
+        for (key, title, m, c) in wanted {
+            let title = order.get(key.as_str()).map(|o| o.2).filter(|t| !t.is_empty()).map_or(title, str::to_string);
+            let mut line = take(&mut old, &key).unwrap_or_else(|| new(key));
+            line.source = Some((m, c));
+            rows.push(FeedRow { title: title.into(), more: true, items: ModelRc::from(line.items.clone()), ..Default::default() });
+            self.home.lines.push(line);
+        }
+        self.home.rows.set_vec(rows);
+        self.refresh_continue();
+        self.home_visible(0, 3);
+        self.pick_heroes();
+    }
+
+    fn continue_index(&self) -> Option<usize> {
+        self.home.lines.iter().position(|l| l.key == CONTINUE)
+    }
+
+    fn refresh_continue(&mut self) {
+        let recent: Vec<Progress> = self.state.recent().into_iter().take(ROW_ITEMS).cloned().collect();
+        let mut items = vec![];
+        let mut metas = vec![];
+        let mut lookup = vec![];
+        for p in recent {
+            let cached = self.known_meta(&p.kind, &p.content_id);
+            if cached.is_none() {
+                lookup.push((p.kind.clone(), p.content_id.clone()));
+                if p.finished() || p.name.is_empty() {
+                    continue;
+                }
+            }
+            let mut meta = Meta { id: p.content_id.clone(), kind: p.kind.clone(), name: p.name.clone(), poster: p.poster.clone(), background: p.background.clone().or(p.poster.clone()), ..Default::default() };
+            if let Some(c) = &cached {
+                meta.name = c.name.clone();
+                meta.poster = c.poster.clone().or(meta.poster);
+                meta.background = c.background.clone().or(meta.background);
+            }
+            let mut item = Poster { progress: if p.finished() { 0.0 } else { p.fraction() }, ..poster(&meta, &self.state) };
+            item.note = p.episode_title.clone().unwrap_or_default().into();
+            if let (Some(s), Some(e)) = (p.season, p.episode) {
+                item.over = format!("S{s} E{e}").into();
+            }
+            let video = if p.finished() {
+                let Some(next) = cached.as_ref().and_then(|c| self.state.next_after(c, &p.video_id)) else { continue };
+                item.tag = if released(next) { "Next up".into() } else if let Some(when) = airs(next) { when.into() } else { continue };
+                Some(next)
+            } else {
+                let left = (p.duration_ms - p.position_ms).max(0) / 60_000;
+                if p.duration_ms > 0 {
+                    item.tag = if left >= 60 { format!("{}h {}m left", left / 60, left % 60) } else { format!("{left}m left") }.into();
+                }
+                cached.as_ref().and_then(|c| c.videos.iter().find(|v| v.id == p.video_id))
+            };
+            if let Some(v) = video {
+                item.over = format!("S{} E{}", v.season, v.episode).into();
+                item.note = v.title.as_str().into();
+                meta.background = v.thumbnail.clone().or(meta.background);
+            }
+            items.push(item);
+            metas.push(meta);
+        }
+        let Some(at) = self.continue_index() else { return };
+        if items.is_empty() && lookup.is_empty() {
+            self.home.lines.remove(at);
+            self.home.rows.remove(at);
+            return;
+        }
+        let line = &mut self.home.lines[at];
+        let same = line.metas.iter().map(|m| (&m.id, &m.background)).eq(metas.iter().map(|m| (&m.id, &m.background)));
+        for (i, item) in items.iter_mut().enumerate() {
+            if let Some(old) = line.items.row_data(i).filter(|o| same && o.ready) {
+                item.image = old.image;
+                item.ready = true;
+            }
+        }
+        line.items.set_vec(items);
+        line.metas = metas;
+        line.fetched = true;
+        if !same || !line.images {
+            line.images = false;
+            self.load_images(Which::Home, at);
+        }
+        if !lookup.is_empty() {
+            let (client, manifests, dir) = (self.client.clone(), self.state.manifests(), self.dir.clone());
+            self.rt.spawn(async move {
+                let jobs = lookup.iter().map(|(kind, id)| find_meta(&client, &manifests, &dir, kind, id));
+                let got = futures_util::future::join_all(jobs).await;
+                if got.iter().any(Result::is_ok) {
+                    post(Core::refresh_continue);
+                }
+            });
+        }
+    }
+
+    fn known_meta(&mut self, kind: &str, id: &str) -> Option<Rc<Meta>> {
+        let key = format!("meta:{kind}:{id}");
+        if !self.metas.contains_key(&key) {
+            self.metas.insert(key.clone(), Rc::new(read_cache(&self.dir, &key)?));
+        }
+        self.metas.get(&key).cloned()
+    }
+
+    fn pick_heroes(&mut self) {
+        let lists: Vec<Vec<&Meta>> = self.home.lines.iter().filter(|l| l.key != CONTINUE).map(|l| l.metas.iter().filter(|m| m.background.is_some() && m.description.is_some()).collect()).filter(|l: &Vec<&Meta>| !l.is_empty()).take(2).collect();
+        let mut picked: Vec<Meta> = vec![];
+        for i in 0..HEROES {
+            for m in lists.iter().filter_map(|l| l.get(i)) {
+                if picked.len() < HEROES && picked.iter().all(|p| p.id != m.id) {
+                    picked.push((*m).clone());
+                }
+            }
+        }
+        if picked.iter().map(|m| &m.id).eq(self.heroes.iter().map(|m| &m.id)) {
+            return;
+        }
+        self.heroes = picked;
+        self.show_hero(0);
+    }
+
+    pub fn show_hero(&mut self, i: usize) {
+        let Some(meta) = self.heroes.get(i).cloned() else { return self.ui.set_hero_count(0) };
+        self.hero_gen = self.next_gen();
+        let (id, images) = (self.hero_gen, self.images.clone());
+        self.rt.spawn(async move {
+            let art = images.get(meta.background.as_deref().unwrap_or_default(), SCREEN.0, SCREEN.1);
+            let logo = async {
+                match &meta.logo {
+                    Some(l) => images.get(l, 620, 240).await.ok(),
+                    None => None,
+                }
+            };
+            let (art, logo) = tokio::join!(art, logo);
+            post(move |c| {
+                if c.hero_gen != id {
+                    return;
+                }
+                let second = !c.ui.get_hero_use_second();
+                let art = art.map(picture).unwrap_or_default();
+                if second { c.ui.set_hero_second(art) } else { c.ui.set_hero_first(art) }
+                c.ui.set_hero_use_second(second);
+                c.ui.set_hero_has_logo(logo.is_some());
+                c.ui.set_hero_logo(logo.map(picture).unwrap_or_default());
+                let kind = if meta.kind == "series" { "Series" } else { "Movie" };
+                c.ui.set_hero(Hero {
+                    id: meta.id.as_str().into(),
+                    kind: meta.kind.as_str().into(),
+                    title: meta.name.as_str().into(),
+                    facts: format!("{kind} • {}", facts(&meta, 2)).trim_end_matches(" • ").replace(" • ", "  •  ").into(),
+                    rating: meta.rating.clone().unwrap_or_default().into(),
+                    description: meta.description.clone().unwrap_or_default().into(),
+                });
+                c.ui.set_hero_index(i as i32);
+                c.ui.set_hero_count(c.heroes.len() as i32);
+            });
+        });
+    }
+
+    pub fn open_hero(&mut self) {
+        let h = self.ui.get_hero();
+        self.open(&h.kind, &h.id, &h.title);
+    }
+
+    pub fn home_visible(&mut self, first: usize, count: usize) {
+        let (from, to) = (first.saturating_sub(1), first + count.max(3) + 2);
+        for i in 0..self.home.lines.len() {
+            if (from..to).contains(&i) {
+                self.load_line(i);
+            } else if self.home.lines[i].images && (i + 4 < from || i > to + 4) {
+                let line = &mut self.home.lines[i];
+                line.images = false;
+                let blank: Vec<Poster> = line.items.iter().map(|p| Poster { image: Image::default(), ready: false, ..p }).collect();
+                line.items.set_vec(blank);
+            }
+        }
+    }
+
+    fn load_line(&mut self, i: usize) {
+        if !self.home.lines[i].images && !self.home.lines[i].metas.is_empty() {
+            self.load_images(Which::Home, i);
+        }
+        let line = &mut self.home.lines[i];
+        if line.fetched {
+            return;
+        }
+        let Some((m, c)) = line.source.clone() else { return };
+        line.fetched = true;
+        let key = line.key.clone();
+        if line.metas.is_empty()
+            && let Some(cached) = read_cache::<Vec<Meta>>(&self.dir, &format!("row:{key}"))
+        {
+            self.fill_line(Which::Home, &key, cached);
+        }
+        self.set_status(Which::Home, &key, "Loading");
+        let (client, dir) = (self.client.clone(), self.dir.clone());
+        self.rt.spawn(async move {
+            let got = client.catalog(&m, &c, &[]).await.map(|mut metas| {
+                metas.truncate(ROW_ITEMS);
+                for m in &mut metas {
+                    m.videos.clear();
+                }
+                write_cache(&dir, &format!("row:{key}"), &metas);
+                metas
+            });
+            post(move |c| match got {
+                Ok(metas) => {
+                    c.set_status(Which::Home, &key, "");
+                    c.fill_line(Which::Home, &key, metas);
+                    c.pick_heroes();
+                }
+                Err(e) => c.set_status(Which::Home, &key, &format!("Didn't load: {e}")),
+            });
+        });
+    }
+
+    fn set_status(&mut self, which: Which, key: &str, status: &str) {
+        let feed = self.feed(which);
+        let Some(i) = feed.lines.iter().position(|l| l.key == key) else { return };
+        let empty = feed.lines[i].metas.is_empty();
+        if let Some(mut row) = feed.rows.row_data(i) {
+            row.loading = status == "Loading" && empty;
+            row.status = if status == "Loading" { "".into() } else { status.into() };
+            feed.rows.set_row_data(i, row);
+        }
+    }
+
+    fn fill_line(&mut self, which: Which, key: &str, mut metas: Vec<Meta>) {
+        metas.truncate(ROW_ITEMS);
+        let items: Vec<Poster> = metas.iter().map(|m| poster(m, &self.state)).collect();
+        let feed = self.feed(which);
+        let Some(i) = feed.lines.iter().position(|l| l.key == key) else { return };
+        let line = &mut feed.lines[i];
+        let brief = |m: &Meta| (m.id.clone(), m.poster.clone(), m.name.clone());
+        if !metas.is_empty() && line.metas.iter().map(brief).eq(metas.iter().map(brief)) {
+            return;
+        }
+        if metas.is_empty() {
+            if let Some(mut row) = feed.rows.row_data(i) {
+                row.status = "Empty right now".into();
+                feed.rows.set_row_data(i, row);
+            }
+        }
+        line.items.set_vec(items);
+        line.metas = metas;
+        line.images = false;
+        self.load_images(which, i);
+    }
+
+    fn load_images(&mut self, which: Which, i: usize) {
+        let line = &mut self.feed(which).lines[i];
+        line.images = true;
+        let key = line.key.clone();
+        if key == CONTINUE {
+            let metas = line.metas.clone();
+            for (n, m) in metas.into_iter().enumerate() {
+                let usual = self.known_meta(&m.kind, &m.id).and_then(|k| k.background.clone());
+                self.first_image([m.background, usual, m.poster].into_iter().flatten().collect(), (480, 270), Slot::Feed(which, key.clone(), n));
+            }
+            return;
+        }
+        let urls: Vec<_> = line.metas.iter().map(|m| m.poster.clone()).collect();
+        for (n, url) in urls.iter().enumerate() {
+            self.image(url.as_ref(), POSTER, Slot::Feed(which, key.clone(), n));
+        }
+    }
+
+    pub fn search(&mut self, query: &str) {
+        if self.ui.get_searched() == query {
+            return;
+        }
+        self.search_gen = self.next_gen();
+        let id = self.search_gen;
+        self.ui.set_searched(query.into());
+        self.results.lines.clear();
+        self.results.rows.set_vec(vec![]);
+        if query.is_empty() {
+            self.ui.set_search_note("".into());
+            return self.discover(0, 0, 0);
+        }
+        let jobs: Vec<_> = self.state.manifests().into_iter().flat_map(|m| m.search_catalogs().cloned().map(|c| (m.clone(), c)).collect::<Vec<_>>()).collect();
+        if jobs.is_empty() {
+            self.ui.set_search_note("None of your addons can search.".into());
+            return;
+        }
+        self.ui.set_search_note("Searching".into());
+        let (client, query) = (self.client.clone(), query.to_string());
+        self.rt.spawn(async move {
+            let all = jobs.iter().map(|(m, c)| {
+                let (client, query) = (client.clone(), query.clone());
+                async move {
+                    let metas = client.catalog(m, c, &[("search", &query)]).await.unwrap_or_default();
+                    if metas.is_empty() {
+                        return false;
+                    }
+                    let (key, title) = (catalog_key(m, c), format!("{} - {}", m.name, kind_name(&c.kind)));
+                    post(move |core| {
+                        if core.search_gen != id {
+                            return;
+                        }
+                        let items = Rc::new(VecModel::default());
+                        core.results.rows.push(FeedRow { title: title.into(), items: ModelRc::from(items.clone()), ..Default::default() });
+                        core.results.lines.push(Line { key: key.clone(), source: None, metas: vec![], items, fetched: true, images: false });
+                        core.fill_line(Which::Search, &key, metas);
+                    });
+                    true
+                }
+            });
+            let any = futures_util::future::join_all(all).await.contains(&true);
+            post(move |c| {
+                if c.search_gen == id {
+                    c.ui.set_search_note(if any { "".into() } else { "Nothing found.".into() });
+                }
+            });
+        });
+    }
+
+    pub fn discover(&mut self, kind: usize, list: usize, genre: usize) {
+        self.discover.clear();
+        for m in self.state.manifests() {
+            for c in m.home_catalogs() {
+                match self.discover.iter_mut().find(|d| d.0 == c.kind) {
+                    Some(d) => d.1.push((m.clone(), c.clone())),
+                    None => self.discover.push((c.kind.clone(), vec![(m.clone(), c.clone())])),
+                }
+            }
+        }
+        let names = |v: Vec<String>| ModelRc::new(VecModel::from(v.into_iter().map(SharedString::from).collect::<Vec<_>>()));
+        self.ui.set_discover_kinds(names(self.discover.iter().map(|d| kind_name(&d.0)).collect()));
+        self.ui.set_discover_kind(kind as i32);
+        let lists = self.discover.get(kind).map(|d| d.1.clone()).unwrap_or_default();
+        self.ui.set_discover_lists(names(lists.iter().map(|(_, c)| c.name.clone()).collect()));
+        self.ui.set_discover_list(list as i32);
+        let mut genres = vec!["All Genres".to_string()];
+        genres.extend(lists.get(list).map(|l| l.1.genres.clone()).unwrap_or_default());
+        self.grid_genre = genres.get(genre).filter(|_| genre > 0).cloned();
+        self.ui.set_discover_genres(names(genres));
+        self.ui.set_discover_genre(genre as i32);
+        self.ui.set_discover_note(lists.get(list).map(|(m, c)| format!("{} • {}", m.name, kind_name(&c.kind))).unwrap_or_default().into());
+        self.grid_source = lists.get(list).cloned();
+        self.grid_gen = self.next_gen();
+        self.grid.set_vec(vec![]);
+        self.grid_metas.clear();
+        self.load_grid();
+    }
+
+    pub fn open_saved(&mut self, row: usize) {
+        let Some(line) = self.library.lines.get(row) else { return };
+        let metas = self.saved(&line.key);
+        self.grid_source = None;
+        self.grid_gen = self.next_gen();
+        self.grid.set_vec(metas.iter().map(|m| poster(m, &self.state)).collect::<Vec<_>>());
+        for (i, m) in metas.iter().enumerate() {
+            self.image(m.poster.as_ref(), POSTER, Slot::Grid(self.grid_gen, i));
+        }
+        self.grid_metas = metas;
+        self.ui.set_grid_title(self.library.rows.row_data(row).map(|r| r.title).unwrap_or_default());
+        self.ui.set_grid_more(false);
+        self.go(Page::Grid);
+    }
+
+    pub fn open_grid(&mut self, row: usize) {
+        let Some(line) = self.home.lines.get(row) else { return };
+        self.grid_source = line.source.clone();
+        self.grid_genre = None;
+        self.grid_gen = self.next_gen();
+        self.grid.set_vec(vec![]);
+        self.grid_metas.clear();
+        self.ui.set_grid_title(self.home.rows.row_data(row).map(|r| r.title).unwrap_or_default());
+        self.ui.set_grid_more(false);
+        self.go(Page::Grid);
+        self.load_grid();
+    }
+
+    pub fn load_grid(&mut self) {
+        let Some((m, c)) = self.grid_source.clone() else { return };
+        self.ui.set_grid_more(false);
+        let (client, id, skip, genre) = (self.client.clone(), self.grid_gen, self.grid.row_count(), self.grid_genre.clone());
+        self.rt.spawn(async move {
+            let at = skip.to_string();
+            let mut extra: Vec<(&str, &str)> = genre.iter().map(|g| ("genre", g.as_str())).collect();
+            if skip > 0 {
+                extra.push(("skip", at.as_str()));
+            }
+            let got = client.catalog(&m, &c, &extra).await;
+            post(move |core| {
+                if core.grid_gen != id {
+                    return;
+                }
+                match got {
+                    Ok(metas) => {
+                        let known: HashSet<SharedString> = core.grid.iter().map(|p| p.id).collect();
+                        let fresh: Vec<Meta> = metas.into_iter().filter(|m| !known.contains(m.id.as_str())).collect();
+                        core.ui.set_grid_more(!fresh.is_empty() && c.extras.iter().any(|e| e == "skip"));
+                        core.grid_metas.extend(fresh.iter().cloned());
+                        for (i, m) in fresh.iter().enumerate() {
+                            core.grid.push(poster(m, &core.state));
+                            core.image(m.poster.as_ref(), POSTER, Slot::Grid(id, skip + i));
+                        }
+                    }
+                    Err(e) => core.toast(format!("Couldn't load this list: {e}")),
+                }
+            });
+        });
+    }
+
+    fn saved(&self, kind: &str) -> Vec<Meta> {
+        let mut out: Vec<Meta> = self.state.library.iter().filter(|m| m.kind == kind).cloned().collect();
+        let number = |t: &Option<String>| t.as_deref().and_then(|t| t.split(|c: char| !c.is_ascii_digit() && c != '.').next()?.parse::<f64>().ok()).unwrap_or(0.0);
+        match self.library_sort {
+            1 => out.sort_by_key(|m| m.name.to_lowercase()),
+            2 => out.sort_by(|a, b| number(&b.release_info).total_cmp(&number(&a.release_info))),
+            3 => out.sort_by(|a, b| number(&b.rating).total_cmp(&number(&a.rating))),
+            _ => {}
+        }
+        out
+    }
+
+    pub fn sort_library(&mut self, by: i32) {
+        self.library_sort = by;
+        self.ui.set_library_sort(by);
+        self.show_library();
+    }
+
+    fn show_library(&mut self) {
+        let mut kinds: Vec<String> = vec![];
+        for m in &self.state.library {
+            if !kinds.contains(&m.kind) {
+                kinds.push(m.kind.clone());
+            }
+        }
+        if !self.library.lines.iter().map(|l| &l.key).eq(&kinds) {
+            self.library.lines = kinds.iter().map(|k| Line { key: k.clone(), source: None, metas: vec![], items: Rc::default(), fetched: true, images: false }).collect();
+            let rows: Vec<FeedRow> = self.library.lines.iter().map(|l| FeedRow { title: kind_name(&l.key).into(), items: ModelRc::from(l.items.clone()), ..Default::default() }).collect();
+            self.library.rows.set_vec(rows);
+        }
+        for (i, kind) in kinds.iter().enumerate() {
+            let metas = self.saved(kind);
+            if let Some(row) = self.library.rows.row_data(i) {
+                self.library.rows.set_row_data(i, FeedRow { more: metas.len() > ROW_ITEMS, ..row });
+            }
+            self.fill_line(Which::Library, kind, metas);
+        }
+    }
+
+    pub fn open(&mut self, kind: &str, id: &str, title: &str) {
+        self.detail_gen = self.next_gen();
+        let generation = self.detail_gen;
+        self.ui.set_has_backdrop(false);
+        self.ui.set_has_logo(false);
+        self.ui.set_season(0);
+        let cached: Option<Meta> = read_cache(&self.dir, &format!("meta:{kind}:{id}"));
+        let ready = cached.is_some();
+        self.detail = Some(cached.unwrap_or_else(|| {
+            let known = self.home.lines.iter().chain(&self.results.lines).flat_map(|l| &l.metas).chain(&self.state.library).find(|m| m.id == id);
+            known.cloned().unwrap_or_else(|| Meta { id: id.into(), kind: kind.into(), name: title.into(), ..Default::default() })
+        }));
+        self.go(Page::Details);
+        self.prepare_details(true, ready);
+        let (client, manifests, dir) = (self.client.clone(), self.state.manifests(), self.dir.clone());
+        let (kind, id) = (kind.to_string(), id.to_string());
+        self.rt.spawn(async move {
+            let got = find_meta(&client, &manifests, &dir, &kind, &id).await;
+            post(move |c| {
+                if c.detail_gen != generation {
+                    return;
+                }
+                if let Ok(meta) = &got {
+                    c.metas.insert(format!("meta:{}:{}", meta.kind, meta.id), Rc::new(meta.clone()));
+                }
+                match got {
+                    Ok(meta) if c.detail.as_ref() != Some(&meta) => {
+                        c.detail = Some(meta);
+                        c.prepare_details(!ready, true);
+                    }
+                    Ok(_) => {}
+                    Err(e) if !ready => {
+                        c.prepare_details(false, true);
+                        c.toast(format!("Couldn't load details: {e}"));
+                    }
+                    Err(_) => {}
+                }
+            });
+        });
+    }
+
+    fn prepare_details(&mut self, reset_season: bool, loaded: bool) {
+        let Some(meta) = self.detail.clone() else { return };
+        self.seasons = vec![];
+        for v in &meta.videos {
+            if !self.seasons.contains(&v.season) {
+                self.seasons.push(v.season);
+            }
+        }
+        let names: Vec<SharedString> = self.seasons.iter().map(|s| season_name(*s).into()).collect();
+        self.ui.set_seasons(ModelRc::new(VecModel::from(names)));
+        let season = self.next_up().and_then(|v| self.seasons.iter().position(|s| *s == v.season)).unwrap_or(0);
+        let season = if reset_season { season } else { (self.ui.get_season() as usize).min(self.seasons.len().saturating_sub(1)) };
+        self.image(meta.background.as_ref().or(meta.poster.as_ref()), SCREEN, Slot::Backdrop(self.detail_gen));
+        self.image(meta.logo.as_ref(), (1000, 300), Slot::Logo(self.detail_gen));
+        self.show_details();
+        if !loaded {
+            let mut d = self.ui.get_details();
+            d.loading = true;
+            self.ui.set_details(d);
+        }
+        self.show_season(season);
+    }
+
+    fn latest(&self, id: &str) -> Option<&Progress> {
+        self.state.progress.values().filter(|p| p.content_id == id && p.position_ms > 0).max_by_key(|p| p.updated_ms)
+    }
+
+    fn next_up(&self) -> Option<Video> {
+        let meta = self.detail.as_ref()?;
+        match self.latest(&meta.id) {
+            Some(p) if p.finished() => self.state.next_after(meta, &p.video_id).or_else(|| meta.videos.iter().find(|v| v.id == p.video_id)).cloned(),
+            Some(p) => meta.videos.iter().find(|v| v.id == p.video_id).or(meta.videos.first()).cloned(),
+            None => meta.videos.iter().find(|v| v.season != 0 && !self.state.is_watched(&meta.id, v.season, v.episode)).or(meta.videos.first()).cloned(),
+        }
+    }
+
+    fn show_details(&mut self) {
+        let Some(meta) = self.detail.clone() else { return };
+        let next = self.next_up();
+        let id = next.as_ref().map_or(&meta.id, |v| &v.id);
+        let resume = self.state.progress.get(id).is_some_and(|p| p.position_ms > 0 && !p.finished());
+        let verb = if resume { "Resume" } else { "Play" };
+        let action = match &next {
+            Some(v) => format!("{verb} S{} E{}", v.season, v.episode),
+            None if meta.kind == "series" => String::new(),
+            None => verb.to_string(),
+        };
+        let seasons = self.seasons.iter().filter(|s| **s > 0).count();
+        let mut info: Vec<String> = meta.release_info.clone().into_iter().collect();
+        if seasons > 0 {
+            info.push(format!("{seasons} Season{}", if seasons == 1 { "" } else { "s" }));
+        }
+        info.extend(meta.runtime.as_deref().filter(|r| !r.is_empty()).map(runtime));
+        self.ui.set_details(Details {
+            id: meta.id.as_str().into(),
+            kind: meta.kind.as_str().into(),
+            title: meta.name.as_str().into(),
+            facts: info.join("   ").into(),
+            rating: meta.rating.clone().unwrap_or_default().into(),
+            description: meta.description.clone().unwrap_or_default().into(),
+            genres: meta.genres.join(" • ").into(),
+            cast: meta.cast.iter().take(12).cloned().collect::<Vec<_>>().join(", ").into(),
+            saved: self.state.library.iter().any(|m| m.id == meta.id),
+            action: action.into(),
+            loading: false,
+        });
+        for i in 0..self.episodes.row_count() {
+            if let Some(mut row) = self.episodes.row_data(i)
+                && let Some(v) = meta.videos.iter().find(|v| v.id == row.id.as_str())
+            {
+                (row.watched, row.progress) = self.episode_state(&meta.id, v);
+                self.episodes.set_row_data(i, row);
+            }
+        }
+    }
+
+    fn episode_state(&self, id: &str, v: &Video) -> (bool, f32) {
+        let p = self.state.progress.get(&v.id);
+        let done = self.state.is_watched(id, v.season, v.episode) || p.is_some_and(Progress::finished);
+        (done, p.filter(|p| !p.finished()).map_or(0.0, Progress::fraction))
+    }
+
+    pub fn show_season(&mut self, index: usize) {
+        let Some(meta) = self.detail.clone() else { return };
+        self.ui.set_season(index as i32);
+        let season = self.seasons.get(index).copied();
+        let videos: Vec<&Video> = meta.videos.iter().filter(|v| Some(v.season) == season).collect();
+        let next = self.next_up().and_then(|n| videos.iter().position(|v| v.id == n.id)).unwrap_or(0);
+        self.detail_gen_images(&videos, &meta);
+        self.ui.set_episode_start(next as i32);
+    }
+
+    fn detail_gen_images(&mut self, videos: &[&Video], meta: &Meta) {
+        let rows: Vec<Episode> = videos
+            .iter()
+            .map(|v| {
+                let (watched, progress) = self.episode_state(&meta.id, v);
+                let day = v.released.as_deref().and_then(pretty_date).unwrap_or_default();
+                let date = if released(v) { day } else { format!("Airs {day}") };
+                Episode { id: v.id.as_str().into(), label: format!("S{} E{}", v.season, v.episode).into(), title: v.title.as_str().into(), overview: v.overview.clone().unwrap_or_default().into(), date: date.into(), watched, progress, ..Default::default() }
+            })
+            .collect();
+        self.episodes.set_vec(rows);
+        for (i, v) in videos.iter().enumerate().take(80) {
+            self.first_image([&v.thumbnail, &meta.background].into_iter().flatten().cloned().collect(), (500, 300), Slot::Episode(self.detail_gen, i));
+        }
+    }
+
+    pub fn toggle_library(&mut self) {
+        let Some(meta) = self.detail.clone() else { return };
+        self.save_title(meta);
+        self.show_details();
+    }
+
+    fn save_title(&mut self, meta: Meta) {
+        if self.state.library.iter().any(|m| m.id == meta.id) {
+            self.state.library.retain(|m| m.id != meta.id);
+            self.state.library_added.remove(&meta.id);
+            self.state.library_removed.insert(meta.id);
+        } else {
+            self.state.library_removed.remove(&meta.id);
+            self.state.library_added.insert(meta.id.clone());
+            self.state.library.insert(0, Meta { videos: vec![], ..meta });
+        }
+        self.save();
+    }
+
+    fn open_menu(&mut self, title: &str, subtitle: &str, picture: Vec<String>, wide: bool, choices: Vec<Choice>) {
+        self.menu_gen = self.next_gen();
+        let menu = self.ui.global::<Menu>();
+        menu.set_title(title.into());
+        menu.set_subtitle(subtitle.into());
+        let items: Vec<MenuItem> = choices.iter().map(|(icon, label, _)| MenuItem { icon: (*icon).into(), label: label.into(), danger: *icon == "delete" }).collect();
+        menu.set_items(ModelRc::new(VecModel::from(items)));
+        self.menu = choices.into_iter().map(|c| c.2).collect();
+        menu.set_backdrop(false);
+        if let Ok(shot) = self.ui.window().take_snapshot() {
+            let id = self.menu_gen;
+            self.rt.spawn_blocking(move || {
+                if let Some(p) = blurred(shot.width(), shot.height(), shot.as_bytes().to_vec()) {
+                    post(move |c| c.place(Slot::Behind(id), p));
+                }
+            });
+        }
+        self.first_image(picture, if wide { (900, 510) } else { (500, 750) }, Slot::Menu(self.menu_gen));
+        menu.set_shown(true);
+    }
+
+    pub fn poster_menu(&mut self, p: Poster) {
+        let known = self.home.lines.iter().chain(&self.results.lines).chain(&self.library.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library);
+        let Some(meta) = known.into_iter().find(|m| m.id == p.id.as_str() && m.kind == p.kind.as_str()).cloned() else { return };
+        let saved = self.state.library.iter().any(|m| m.id == meta.id);
+        let watched = seen(&meta.id, &self.state);
+        self.ui.global::<Menu>().set_watched(watched);
+        self.ui.global::<Menu>().set_saved(saved && self.ui.get_page() != Page::Library);
+        let note = meta.release_info.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| kind_name(&meta.kind));
+        let save = if saved { ("delete", "Remove from library".into(), Action::Save(meta.clone())) } else { ("add", "Add to library".into(), Action::Save(meta.clone())) };
+        let mark = if watched { ("check-circle", "Mark as unwatched".into(), Action::MarkTitle(meta.clone(), false)) } else { ("check-circle-outline", "Mark as watched".into(), Action::MarkTitle(meta.clone(), true)) };
+        self.open_menu(&meta.name, &note, meta.poster.iter().cloned().collect(), false, vec![save, mark]);
+    }
+
+    pub fn continue_menu(&mut self, item: Poster) {
+        let Some(p) = self.state.recent().into_iter().find(|p| p.content_id == item.id.as_str()).cloned() else { return };
+        let cached = self.known_meta(&p.kind, &p.content_id);
+        let Some(line) = self.continue_index().map(|i| &self.home.lines[i]) else { return };
+        let Some(shown) = line.metas.iter().find(|m| m.id == p.content_id).cloned() else { return };
+        let meta = cached.unwrap_or_else(|| Rc::new(shown.clone()));
+        let video = if p.finished() { self.state.next_after(&meta, &p.video_id) } else { meta.videos.iter().find(|v| v.id == p.video_id) }.cloned();
+        let mut choices: Vec<Choice> = vec![("info", "Go to details".into(), Action::Open(shown.clone()))];
+        if p.season.is_none() || video.is_some() {
+            if !p.finished() {
+                choices.push(("replay", "Start from beginning".into(), Action::Restart(Target { meta: (*meta).clone(), video: video.clone() })));
+            }
+            if video.as_ref().is_none_or(released) {
+                choices.push(("check-circle", "Mark as watched".into(), Action::Mark(meta.clone(), video.into_iter().collect(), true)));
+            }
+        }
+        choices.push(("delete", "Remove".into(), Action::Dismiss(p.content_id.clone())));
+        self.ui.global::<Menu>().set_watched(false);
+        self.ui.global::<Menu>().set_saved(false);
+        let note: Vec<&str> = [item.over.as_str(), item.note.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
+        self.open_menu(&item.title, &note.join(" • "), [shown.background, shown.poster].into_iter().flatten().collect(), true, choices);
+    }
+
+    fn mark_choice(&self, meta: &Rc<Meta>, videos: Vec<Video>, icon: &'static str, what: &str) -> Choice {
+        let on = !videos.iter().all(|v| self.episode_state(&meta.id, v).0);
+        (icon, format!("Mark {what}as {}", if on { "watched" } else { "unwatched" }), Action::Mark(meta.clone(), videos, on))
+    }
+
+    pub fn episode_menu(&mut self, id: &str) {
+        let Some(meta) = self.detail.clone().map(Rc::new) else { return };
+        let Some(at) = meta.videos.iter().position(|v| v.id == id) else { return };
+        let v = &meta.videos[at];
+        let before: Vec<Video> = meta.videos[..at].iter().filter(|o| released(o) && (o.season != 0 || v.season == 0)).cloned().collect();
+        let mut choices = vec![self.mark_choice(&meta, vec![v.clone()], "check-circle", "")];
+        if !before.is_empty() {
+            choices.push(self.mark_choice(&meta, before, "done-all", "previous "));
+        }
+        choices.extend(self.season_choice(&meta, v.season));
+        self.ui.global::<Menu>().set_watched(self.episode_state(&meta.id, v).0);
+        self.ui.global::<Menu>().set_saved(false);
+        self.open_menu(&v.title, &format!("S{} E{}", v.season, v.episode), [&v.thumbnail, &meta.background].into_iter().flatten().cloned().collect(), true, choices);
+    }
+
+    fn season_choice(&self, meta: &Rc<Meta>, season: i64) -> Option<Choice> {
+        let videos: Vec<Video> = meta.videos.iter().filter(|v| v.season == season && released(v)).cloned().collect();
+        (!videos.is_empty()).then(|| self.mark_choice(meta, videos, "season-check", &format!("{} ", season_name(season))))
+    }
+
+    pub fn season_menu(&mut self, index: usize) {
+        let (Some(meta), Some(&season)) = (self.detail.clone().map(Rc::new), self.seasons.get(index)) else { return };
+        let mut choices: Vec<Choice> = self.season_choice(&meta, season).into_iter().collect();
+        let before: Vec<Video> = meta.videos.iter().filter(|v| v.season > 0 && v.season < season && released(v)).cloned().collect();
+        if before.iter().any(|v| !self.episode_state(&meta.id, v).0) {
+            choices.push(("done-all", "Mark previous as watched".into(), Action::Mark(meta.clone(), before, true)));
+        }
+        if !choices.is_empty() {
+            self.open_menu(&season_name(season), "", vec![], true, choices);
+        }
+    }
+
+    pub fn pick_menu(&mut self, index: usize) {
+        let Some(action) = self.menu.get(index).cloned() else { return };
+        match action {
+            Action::Open(m) => return self.open(&m.kind, &m.id, &m.name),
+            Action::Restart(t) => {
+                let id = t.id().to_string();
+                self.open_streams(t);
+                self.restart = Some(id);
+                return;
+            }
+            Action::Save(m) => {
+                if self.ui.get_page() == Page::Grid
+                    && self.grid_source.is_none()
+                    && let Some(i) = self.grid.iter().position(|p| p.id == m.id.as_str())
+                {
+                    self.grid.remove(i);
+                }
+                self.save_title(m);
+            }
+            Action::Dismiss(id) => self.change(|s| {
+                s.dismissed.insert(id, now_ms());
+            }),
+            Action::Mark(m, videos, on) => self.mark(&m, &videos, on),
+            Action::MarkTitle(m, on) if m.kind == "movie" => self.mark(&m, &[], on),
+            Action::MarkTitle(m, on) => match self.known_meta(&m.kind, &m.id) {
+                Some(full) => self.mark(&full, &main_episodes(&full), on),
+                None => {
+                    let (client, manifests, dir) = (self.client.clone(), self.state.manifests(), self.dir.clone());
+                    self.rt.spawn(async move {
+                        let got = find_meta(&client, &manifests, &dir, &m.kind, &m.id).await;
+                        post(move |c| match got {
+                            Ok(full) => {
+                                c.mark(&full, &main_episodes(&full), on);
+                                c.refresh_marks();
+                            }
+                            Err(e) => c.toast(format!("Couldn't load the episodes: {e}")),
+                        });
+                    });
+                    return;
+                }
+            },
+        }
+        self.refresh_marks();
+    }
+
+    fn mark(&mut self, meta: &Meta, videos: &[Video], on: bool) {
+        let now = now_ms();
+        for v in videos {
+            self.state.mark(watched_key(&meta.id, Some(v.season), Some(v.episode)), &v.id, on, now);
+        }
+        let main = main_episodes(meta);
+        let all = if main.is_empty() { on } else { main.iter().all(|v| self.episode_state(&meta.id, v).0) };
+        if all || videos.is_empty() || self.state.watched.contains(&meta.id) {
+            self.state.mark(meta.id.clone(), &meta.id, all, now);
+        }
+        self.save();
+    }
+
+    fn refresh_marks(&mut self) {
+        let lines = self.home.lines.iter().chain(&self.results.lines).chain(&self.library.lines).filter(|l| l.key != CONTINUE);
+        for model in lines.map(|l| &l.items).chain([&self.grid]) {
+            for i in 0..model.row_count() {
+                if let Some(mut row) = model.row_data(i) {
+                    let watched = seen(&row.id, &self.state);
+                    if row.watched != watched {
+                        row.watched = watched;
+                        model.set_row_data(i, row);
+                    }
+                }
+            }
+        }
+        match self.ui.get_page() {
+            Page::Home => self.refresh_continue(),
+            Page::Library => self.show_library(),
+            Page::Details => self.show_details(),
+            _ => {}
+        }
+    }
+
+    pub fn play_details(&mut self) {
+        let Some(meta) = self.detail.clone() else { return };
+        let video = self.next_up();
+        self.open_streams(Target { meta, video });
+    }
+
+    pub fn play_episode(&mut self, id: &str) {
+        let Some(meta) = self.detail.clone() else { return };
+        let video = meta.videos.iter().find(|v| v.id == id).cloned();
+        self.open_streams(Target { meta, video });
+    }
+
+    pub fn open_streams(&mut self, target: Target) {
+        self.restart = None;
+        self.stream_gen = self.next_gen();
+        let id = self.stream_gen;
+        self.ui.set_streams_title(target.episode().into());
+        self.shown_streams.clear();
+        self.stream_filter = None;
+        self.failed = 0;
+        let (kind, video) = (target.meta.kind.clone(), target.id().to_string());
+        self.listed = Some(target.clone());
+        self.target = Some(target);
+        let sources: Vec<Manifest> = self.state.manifests().into_iter().filter(|m| m.supports("stream", &kind, &video)).collect();
+        self.found = sources.iter().map(|_| None).collect();
+        if self.ui.get_page() != Page::Streams {
+            self.go(Page::Streams);
+        }
+        self.show_streams();
+        for (i, m) in sources.into_iter().enumerate() {
+            let (client, kind, video) = (self.client.clone(), kind.clone(), video.clone());
+            self.rt.spawn(async move {
+                let got = client.streams(&m, &kind, &video).await;
+                post(move |c| {
+                    if c.stream_gen != id {
+                        return;
+                    }
+                    c.failed += usize::from(got.is_err());
+                    c.found[i] = Some(Found { addon: m.name, streams: got.unwrap_or_default() });
+                    c.show_streams();
+                });
+            });
+        }
+    }
+
+    pub fn reload_streams(&mut self) {
+        if let Some(t) = self.listed.clone() {
+            self.open_streams(t);
+        }
+    }
+
+    fn show_streams(&mut self) {
+        let waiting = self.found.iter().filter(|f| f.is_none()).count();
+        let mut names: Vec<SharedString> = vec!["All".into()];
+        let mut rows = vec![];
+        self.shown_streams.clear();
+        let mut current = 0;
+        for f in self.found.iter().flatten().filter(|f| !f.streams.is_empty()) {
+            names.push(f.addon.as_str().into());
+            if self.stream_filter.as_ref() == Some(&f.addon) {
+                current = names.len() as i32 - 1;
+            }
+            if self.stream_filter.as_ref().is_some_and(|x| *x != f.addon) {
+                continue;
+            }
+            for (i, s) in f.streams.iter().enumerate() {
+                let kind = match &s.source {
+                    Source::Direct(_) => "",
+                    Source::Torrent { .. } => "Torrent",
+                    Source::External(_) => "Opens in browser",
+                    Source::Unsupported(_) => "Not supported yet",
+                };
+                let size = s.size.filter(|b| *b > 0).map(|b| format!("SIZE {:.1} GB", b as f64 / 1e9)).unwrap_or_default();
+                let note = [kind, size.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("   ");
+                let group = if i == 0 { f.addon.as_str() } else { "" };
+                rows.push(StreamRow { index: self.shown_streams.len() as i32, group: group.into(), name: s.name.as_str().into(), detail: s.description.trim().into(), note: note.into() });
+                self.shown_streams.push(s.clone());
+            }
+        }
+        let mut note = if self.found.is_empty() {
+            "None of your addons has streams for this title.".to_string()
+        } else {
+            format!("{} streams", rows.len())
+        };
+        if waiting > 0 {
+            note.push_str(&format!(", waiting for {waiting} more addon{}", if waiting == 1 { "" } else { "s" }));
+        }
+        if self.failed > 0 {
+            note.push_str(&format!(", {} didn't answer", self.failed));
+        }
+        self.ui.set_streams_busy(waiting > 0);
+        self.ui.set_streams_note(note.into());
+        self.ui.set_stream_addons(ModelRc::new(VecModel::from(names)));
+        self.ui.set_stream_addon(current);
+        self.ui.set_streams(ModelRc::new(VecModel::from(rows)));
+    }
+
+    pub fn filter_streams(&mut self, index: i32) {
+        let names: Vec<&String> = self.found.iter().flatten().filter(|f| !f.streams.is_empty()).map(|f| &f.addon).collect();
+        self.stream_filter = usize::try_from(index - 1).ok().and_then(|i| names.get(i)).map(|n| n.to_string());
+        self.show_streams();
+    }
+
+    pub fn pick_stream(&mut self, index: usize) {
+        let Some(stream) = self.shown_streams.get(index).cloned() else { return };
+        self.target = self.listed.clone();
+        match &stream.source {
+            Source::Direct(_) => self.play(stream),
+            Source::Torrent { .. } if self.state.allow_torrents => self.play(stream),
+            Source::Torrent { .. } => {
+                self.waiting_torrent = Some(stream);
+                self.ui.set_ask_torrents(true);
+            }
+            Source::External(url) if url.starts_with("https://") || url.starts_with("http://") => {
+                if std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn().is_err() {
+                    self.toast("Couldn't open your browser");
+                }
+            }
+            Source::External(_) => self.toast("This link opens another app and isn't supported"),
+            Source::Unsupported(why) => self.toast(*why),
+        }
+    }
+
+    pub fn answer_torrents(&mut self, yes: bool) {
+        self.ui.set_ask_torrents(false);
+        let stream = self.waiting_torrent.take();
+        if yes {
+            self.change(|s| s.allow_torrents = true);
+            if let Some(s) = stream {
+                self.play(s);
+            }
+        }
+    }
+
+    pub fn subtitle_sources(&self) -> Vec<Manifest> {
+        let Some(t) = &self.target else { return vec![] };
+        self.state.manifests().into_iter().filter(|m| m.supports("subtitles", &t.meta.kind, t.id())).collect()
+    }
+
+    pub fn load_subtitles(&self, id: u64, own: Vec<Subtitle>) {
+        let Some(t) = &self.target else { return };
+        let (client, sources, kind, video) = (self.client.clone(), self.subtitle_sources(), t.meta.kind.clone(), t.id().to_string());
+        self.rt.spawn(async move {
+            let jobs = sources.iter().map(|m| client.subtitles(m, &kind, &video));
+            let mut all = own;
+            all.extend(futures_util::future::join_all(jobs).await.into_iter().flatten().flatten());
+            post(move |c| c.set_addon_subtitles(id, all));
+        });
+    }
+
+    pub fn mark_watched(&mut self, t: &Target) {
+        let key = match &t.video {
+            Some(v) => watched_key(&t.meta.id, Some(v.season), Some(v.episode)),
+            None => t.meta.id.clone(),
+        };
+        self.state.mark(key, t.id(), true, now_ms());
+    }
+
+    pub fn show_settings(&mut self) {
+        let s = &self.state;
+        self.ui.set_autoplay(s.autoplay_next);
+        self.ui.set_torrents(s.allow_torrents);
+        self.ui.set_audio_lang(s.audio_lang.as_str().into());
+        self.ui.set_sub_lang(s.sub_lang.as_str().into());
+        self.ui.set_sub_size(s.sub_size as i32);
+        self.ui.set_volume(s.volume as f32);
+        self.ui.set_signed_in(s.email.is_some());
+        self.ui.set_account(s.email.clone().unwrap_or_default().into());
+        let names: Vec<SharedString> = self.profiles.iter().map(|p| p.name.as_str().into()).collect();
+        self.ui.set_profiles(ModelRc::new(VecModel::from(names)));
+        let mine = self.profiles.iter().find(|p| p.index == s.profile);
+        let name = mine.map(|p| p.name.clone()).or(s.email.clone()).unwrap_or_default();
+        self.ui.set_profile_initial(name.chars().take(1).flat_map(char::to_uppercase).collect::<String>().into());
+        self.ui.set_profile_name(name.into());
+        self.ui.set_profile_color(hex(mine.map_or("", |p| &p.color)));
+        self.ui.set_profile(self.profiles.iter().position(|p| p.index == s.profile).unwrap_or(0) as i32);
+        let addons: Vec<AddonRow> = s
+            .addons
+            .iter()
+            .map(|a| {
+                let host = a.url.split('/').nth(2).unwrap_or_default();
+                let detail = match &a.manifest {
+                    Some(m) => {
+                        let mut what: Vec<&str> = m.resources.iter().map(|r| r.name.as_str()).collect();
+                        what.dedup();
+                        format!("{host}   {}", what.join(", "))
+                    }
+                    None => format!("{host}   not answering"),
+                };
+                AddonRow { name: a.manifest.as_ref().map_or(host, |m| &m.name).into(), detail: detail.into(), enabled: a.enabled }
+            })
+            .collect();
+        self.ui.set_addons(ModelRc::new(VecModel::from(addons)));
+    }
+
+    fn refresh_manifests(&mut self) {
+        for url in self.state.addons.iter().filter(|a| a.enabled).map(|a| a.url.clone()) {
+            let client = self.client.clone();
+            self.rt.spawn(async move {
+                let Ok(m) = client.manifest(&url).await else { return };
+                post(move |c| {
+                    let Some(a) = c.state.addons.iter_mut().find(|a| a.url == url) else { return };
+                    if a.manifest.as_ref() != Some(&m) {
+                        a.manifest = Some(m);
+                        c.save();
+                        c.show_settings();
+                        c.rebuild_home();
+                    }
+                });
+            });
+        }
+    }
+
+    pub fn add_addon(&mut self, url: &str) {
+        if url.is_empty() {
+            return;
+        }
+        let url = nuvio::addon::normalize_url(url);
+        if self.state.addons.iter().any(|a| a.url == url) {
+            return self.toast("You already have this addon");
+        }
+        let client = self.client.clone();
+        self.rt.spawn(async move {
+            let got = client.manifest(&url).await;
+            post(move |c| match got {
+                Ok(m) => {
+                    let name = m.name.clone();
+                    c.state.addons_removed.remove(&url);
+                    c.state.addons.push(Entry { url, enabled: true, manifest: Some(m), local: true });
+                    c.change(|_| {});
+                    c.rebuild_home();
+                    c.toast(format!("Added {name}"));
+                }
+                Err(e) => c.toast(format!("Couldn't add this addon: {e}")),
+            });
+        });
+    }
+
+    pub fn toggle_addon(&mut self, i: usize) {
+        self.change(|s| {
+            if let Some(a) = s.addons.get_mut(i) {
+                a.enabled = !a.enabled;
+            }
+        });
+        self.rebuild_home();
+    }
+
+    pub fn remove_addon(&mut self, i: usize) {
+        if i >= self.state.addons.len() {
+            return;
+        }
+        self.change(|s| {
+            let a = s.addons.remove(i);
+            s.addons_removed.insert(a.url);
+        });
+        self.rebuild_home();
+    }
+
+    pub fn import_nuvio(&mut self) {
+        match import::read(&import::nuvio_dir(), self.state.profile) {
+            Ok(got) => {
+                let counts = (got.data.addons.len(), got.data.library.len(), got.data.progress.len());
+                self.state.rows = got.rows;
+                self.apply(got.data);
+                self.toast(format!("Imported {} addons, {} library titles and {} watch positions", counts.0, counts.1, counts.2));
+            }
+            Err(e) => self.toast(format!("Import failed: {e}")),
+        }
+    }
+
+    fn apply(&mut self, data: Pulled) {
+        if !data.addons.is_empty() {
+            self.state.set_addons(data.addons);
+        }
+        self.state.merge_library(data.library);
+        self.state.merge_progress(data.progress);
+        self.state.merge_watched(data.watched);
+        self.save();
+        self.show_settings();
+        self.rebuild_home();
+        self.refresh_manifests();
+        if self.ui.get_page() == Page::Library {
+            self.show_library();
+        }
+    }
+
+    fn connect(&mut self, token: Option<String>, login: Option<(String, String)>) {
+        self.ui.set_busy(true);
+        self.ui.set_account_error("".into());
+        let (http, profile) = (self.http.clone(), self.state.profile);
+        self.rt.spawn(async move {
+            let email = login.as_ref().map(|l| l.0.trim().to_string());
+            let got = async {
+                let account = Account::connect(http, OFFICIAL, |t| {
+                    if let Err(e) = set_secret("refresh_token", Some(t)) {
+                        eprintln!("saving the login failed: {e}");
+                    }
+                })
+                .await?;
+                match (token, login) {
+                    (Some(t), _) => account.resume(&t).await?,
+                    (_, Some((e, p))) => account.sign_in(&e, &p).await?,
+                    _ => return Err(SignInNeeded.into()),
+                }
+                let profiles = account.profiles().await?;
+                let chosen = profiles.iter().find(|p| p.index == profile).or(profiles.first()).ok_or_else(|| anyhow!("Your account has no profiles"))?;
+                let data = account.pull(chosen).await?;
+                Ok::<_, anyhow::Error>((account, chosen.index, profiles, data))
+            }
+            .await;
+            post(move |c| {
+                c.ui.set_busy(false);
+                match got {
+                    Ok((account, index, profiles, data)) => {
+                        c.account = Some(Arc::new(account));
+                        c.profiles = profiles;
+                        c.state.profile = index;
+                        if email.is_some() {
+                            c.state.email = email;
+                        }
+                        c.apply(data);
+                    }
+                    Err(e) => c.sync_failed(e),
+                }
+            });
+        });
+    }
+
+    fn sync_failed(&mut self, e: anyhow::Error) {
+        if e.is::<SignInNeeded>() {
+            self.forget_login();
+        }
+        let text = match e.downcast::<reqwest::Error>() {
+            Ok(_) => "Couldn't reach the Nuvio server.".to_string(),
+            Err(e) => e.to_string(),
+        };
+        self.ui.set_account_error(text.into());
+    }
+
+    fn forget_login(&mut self) {
+        let _ = set_secret("refresh_token", None);
+        self.account = None;
+        self.profiles.clear();
+        self.change(|s| s.email = None);
+    }
+
+    pub fn sign_in(&mut self, email: String, password: String) {
+        if email.trim().is_empty() || password.is_empty() {
+            return self.ui.set_account_error("Enter your email and password.".into());
+        }
+        self.connect(None, Some((email, password)));
+    }
+
+    pub fn sign_out(&mut self) {
+        self.forget_login();
+        self.ui.set_account_error("".into());
+    }
+
+    pub fn sync(&mut self) {
+        let (Some(account), Some(profile)) = (self.account.clone(), self.profiles.iter().find(|p| p.index == self.state.profile).cloned()) else {
+            return self.connect(secret("refresh_token"), None);
+        };
+        self.ui.set_busy(true);
+        self.rt.spawn(async move {
+            let got = account.pull(&profile).await;
+            post(move |c| {
+                c.ui.set_busy(false);
+                match got {
+                    Ok(data) if c.state.profile == profile.index => c.apply(data),
+                    Ok(_) => {}
+                    Err(e) => c.sync_failed(e),
+                }
+            });
+        });
+    }
+
+    pub fn pick_profile(&mut self, i: usize) {
+        let Some(p) = self.profiles.get(i).cloned() else { return };
+        if p.index == self.state.profile {
+            return;
+        }
+        if p.locked {
+            self.toast("This profile has a PIN. PIN profiles aren't supported yet.");
+            return self.show_settings();
+        }
+        let from = self.dir.join(format!("profile-{}", self.state.profile));
+        let to = self.dir.join(format!("profile-{}", p.index));
+        if let Err(e) = self.state.save(&from) {
+            return self.toast(format!("Couldn't switch profile: {e}"));
+        }
+        let email = self.state.email.clone();
+        self.state = State::load(&to);
+        self.state.profile = p.index;
+        self.state.email = email;
+        self.home.lines.clear();
+        self.metas.clear();
+        self.change(|_| {});
+        self.rebuild_home();
+        self.sync();
+    }
+
+    pub fn shut_down(&mut self) {
+        self.stop_playback();
+        self.save();
+        let _ = self.ui.hide();
+    }
+}

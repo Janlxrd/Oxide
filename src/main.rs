@@ -1,0 +1,82 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+slint::include_modules!();
+
+mod core;
+mod playback;
+
+use crate::core::{Core, with};
+use nuvio::store::State;
+use slint::ComponentHandle;
+
+fn main() -> anyhow::Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?;
+    slint::BackendSelector::new()
+        .require_opengl()
+        .with_winit_window_attributes_hook(|w| w.with_transparent(false))
+        .select()?;
+    let ui = App::new()?;
+    let dir = nuvio::store::data_dir();
+    let state = State::load(&dir);
+    playback::attach(&ui)?;
+    Core::install(ui.clone_strong(), rt.handle().clone(), dir, state)?;
+    wire(&ui);
+    with(Core::start);
+    ui.window().set_size(slint::LogicalSize::new(1280., 760.));
+    ui.window().set_maximized(true);
+    ui.run()?;
+    with(|c| c.shut_down());
+    playback::detach();
+    rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    Ok(())
+}
+
+fn wire(ui: &App) {
+    ui.on_nav(|p| with(|c| c.nav(p)));
+    ui.on_back(|| with(Core::back));
+    ui.on_open(|p| with(|c| c.open(&p.kind, &p.id, &p.title)));
+    ui.on_more(|i| with(|c| c.open_grid(i as usize)));
+    ui.on_home_scrolled(|a, n| with(|c| c.home_visible(a.max(0) as usize, n.max(0) as usize)));
+    ui.on_hero_open(|| with(Core::open_hero));
+    ui.on_hero_pick(|i| with(|c| c.show_hero(i as usize)));
+    ui.on_discover(|k, l, g| with(|c| c.discover(k as usize, l as usize, g as usize)));
+    ui.on_library_more(|i| with(|c| c.open_saved(i as usize)));
+    ui.on_sort_library(|i| with(|c| c.sort_library(i)));
+    ui.on_reload_streams(|| with(Core::reload_streams));
+    ui.on_grid_load(|| with(Core::load_grid));
+    ui.on_search(|q| with(|c| c.search(q.trim())));
+    ui.on_play_details(|| with(Core::play_details));
+    ui.on_toggle_library(|| with(Core::toggle_library));
+    ui.on_pick_season(|i| with(|c| c.show_season(i as usize)));
+    ui.on_play_episode(|id| with(|c| c.play_episode(&id)));
+    ui.on_pick_stream(|i| with(|c| c.pick_stream(i as usize)));
+    ui.on_pick_addon(|i| with(|c| c.filter_streams(i)));
+    ui.on_import_nuvio(|| with(Core::import_nuvio));
+    ui.on_sign_in(|e, p| with(|c| c.sign_in(e.to_string(), p.to_string())));
+    ui.on_sign_out(|| with(Core::sign_out));
+    ui.on_sync_now(|| with(Core::sync));
+    ui.on_pick_profile(|i| with(|c| c.pick_profile(i as usize)));
+    ui.on_add_addon(|u| with(|c| c.add_addon(u.trim())));
+    ui.on_toggle_addon(|i| with(|c| c.toggle_addon(i as usize)));
+    ui.on_remove_addon(|i| with(|c| c.remove_addon(i as usize)));
+    ui.on_set_autoplay(|v| with(|c| c.change(|s| s.autoplay_next = v)));
+    ui.on_set_torrents(|v| with(|c| c.change(|s| s.allow_torrents = v)));
+    ui.on_answer_torrents(|v| with(|c| c.answer_torrents(v)));
+    ui.on_set_langs(|a, s| with(|c| c.change(|st| (st.audio_lang, st.sub_lang) = (a.trim().to_lowercase(), s.trim().to_lowercase()))));
+    ui.on_set_sub_size(|v| with(|c| c.change(|s| s.sub_size = v as i64)));
+    ui.on_toggle_pause(|| with(Core::toggle_pause));
+    ui.on_seek(|t| with(|c| c.seek(t as f64)));
+    ui.on_skip(|t| with(|c| c.skip(t as f64)));
+    ui.on_set_volume(|v| with(|c| c.set_volume(v as f64)));
+    ui.on_pick_audio(|i| with(|c| c.pick_audio(i as i64)));
+    ui.on_pick_sub(|i| with(|c| c.pick_sub(i as i64)));
+    ui.on_pick_addon_sub(|i| with(|c| c.pick_addon_sub(i as usize)));
+    ui.on_controls_moved(|| with(|c| c.place_subtitles()));
+    ui.on_next_episode(|| with(Core::next_episode));
+    let menu = ui.global::<Menu>();
+    menu.on_poster(|p| with(|c| c.poster_menu(p)));
+    menu.on_resume(|p| with(|c| c.continue_menu(p)));
+    menu.on_episode(|id| with(|c| c.episode_menu(&id)));
+    menu.on_season(|i| with(|c| c.season_menu(i as usize)));
+    menu.on_pick(|i| with(|c| c.pick_menu(i as usize)));
+}

@@ -7,15 +7,29 @@ license = "GPL-3.0-only"
 [lib]
 name = "nuvio"
 
+[[bin]]
+name = "Oxide"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1"
 futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 keyring = { version = "3", features = ["windows-native"] }
 libloading = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "http2", "gzip", "brotli", "deflate", "json", "multipart", "charset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+glow = "0.18"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "compat-1-18", "backend-winit", "renderer-skia-opengl", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util"] }
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 lto = "thin"

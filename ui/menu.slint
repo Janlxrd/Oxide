@@ -1,0 +1,132 @@
+import { Theme, Icon, Menu, MenuItem } from "parts.slint";
+
+component MenuRow inherits Rectangle {
+    in property <MenuItem> data;
+    in property <bool> line;
+    callback clicked;
+    property <color> tint: data.danger ? #e36a8a : Theme.text;
+    height: 52 * Theme.u;
+    background: a.has-hover ? #ffffff0f : transparent;
+    if line : Rectangle { y: 0; height: 1px; background: #f5f7f814; }
+    Text {
+        x: 18 * Theme.u;
+        width: parent.width - 68 * Theme.u;
+        text: data.label;
+        color: tint;
+        font-size: 15 * Theme.u;
+        font-weight: 500;
+        overflow: elide;
+    }
+    Icon {
+        x: parent.width - 38 * Theme.u;
+        size: 20 * Theme.u;
+        colorize: tint;
+        source: data.icon == "add" ? @image-url("img/add.svg")
+            : data.icon == "delete" ? @image-url("img/delete.svg")
+            : data.icon == "info" ? @image-url("img/info.svg")
+            : data.icon == "replay" ? @image-url("img/replay.svg")
+            : data.icon == "done-all" ? @image-url("img/done-all.svg")
+            : data.icon == "season-check" ? @image-url("img/season-check.svg")
+            : data.icon == "check-circle-outline" ? @image-url("img/check-circle-outline.svg")
+            : @image-url("img/check-circle.svg");
+    }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component ActionMenu inherits FocusScope {
+    property <float> p: 0;
+    property <float> shade: 0;
+    property <int> choice: -1;
+    property <bool> closing;
+    property <bool> started;
+    property <float> blur: Menu.backdrop && !closing ? 1 : 0;
+    animate blur { duration: 240ms; easing: ease-out; }
+    property <bool> art: Menu.w > 0;
+    property <float> aspect: art ? Menu.w / Menu.h : 1;
+    property <length> ph: art ? min(self.width * (aspect >= 1 ? 0.8 : 0.6) / aspect, self.height * 0.44) : 0px;
+    property <length> pw: ph * aspect;
+    property <length> menu-width: min(280 * Theme.u, self.width - 48px);
+    property <length> text-width: max(pw, menu-width);
+    property <length> total: ph + (art ? 18 * Theme.u : 0px) + words.preferred-height + 14 * Theme.u + rows.preferred-height;
+    property <length> top: (self.height - total) / 2;
+    property <float> q: clamp(p, 0, 1);
+    animate p { duration: closing ? 200ms : 320ms; easing: closing ? ease-out : cubic-bezier(0.22, 1.1, 0.36, 1.02); }
+    animate shade { duration: 240ms; easing: ease-out; }
+
+    function close(i: int) {
+        if closing { return; }
+        choice = i;
+        closing = true;
+        p = 0;
+        shade = 0;
+    }
+
+    init => { self.focus(); }
+    Timer {
+        interval: 16ms;
+        running: !started;
+        triggered => { started = true; p = 1; shade = 1; }
+    }
+    key-pressed(e) => {
+        if e.text == Key.Escape { close(-1); }
+        accept
+    }
+    Timer {
+        interval: 210ms;
+        running: closing;
+        triggered => { self.running = false; Menu.shown = false; Menu.pick(choice); }
+    }
+
+    TouchArea { clicked => { close(-1); } scroll-event(e) => { accept } }
+    Image { width: 100%; height: 100%; source: Menu.behind; image-fit: fill; opacity: blur; }
+    Rectangle { background: #00000073; opacity: shade; }
+
+    if art : Rectangle {
+        x: Menu.x + (((root.width - pw) / 2) - Menu.x) * p;
+        y: Menu.y + (top - Menu.y) * p;
+        width: Menu.w + (pw - Menu.w) * p;
+        height: Menu.h + (ph - Menu.h) * p;
+        border-radius: (12 + 6 * q) * Theme.u;
+        clip: true;
+        background: Theme.raised;
+        opacity: closing ? min(1, p * 6) : 1;
+        if !Menu.ready : Text { width: parent.width - 28 * Theme.u; text: Menu.title; color: Theme.dim; font-size: 16 * Theme.u; font-weight: 600; wrap: word-wrap; horizontal-alignment: center; }
+        if Menu.ready : Image { width: 100%; height: 100%; source: Menu.image; image-fit: cover; }
+        if Menu.watched || Menu.saved : Rectangle {
+            x: parent.width - self.width - 6 * Theme.u;
+            y: 6 * Theme.u;
+            width: 20 * Theme.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: Theme.accent;
+            Icon { source: Menu.watched ? @image-url("img/check.svg") : @image-url("img/bookmark.svg"); size: 12 * Theme.u; }
+        }
+    }
+
+    words := VerticalLayout {
+        x: (root.width - self.width) / 2;
+        y: top + ph + (art ? 18 * Theme.u : 0px) + (1 - q) * 10 * Theme.u;
+        width: text-width;
+        height: self.preferred-height;
+        spacing: 4 * Theme.u;
+        opacity: q;
+        Text { text: Menu.title; color: Theme.text; font-size: 16 * Theme.u; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+        if Menu.subtitle != "" : Text { text: Menu.subtitle; color: Theme.dim; font-size: 14 * Theme.u; horizontal-alignment: center; overflow: elide; }
+    }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: words.y + words.height + 14 * Theme.u;
+        width: menu-width;
+        height: rows.preferred-height * (0.62 + 0.38 * q);
+        border-radius: 20 * Theme.u;
+        clip: true;
+        background: Theme.raised;
+        opacity: q;
+        rows := VerticalLayout {
+            y: 0;
+            height: self.preferred-height;
+            for item[i] in Menu.items : MenuRow { data: item; line: i > 0; clicked => { close(i); } }
+        }
+    }
+}

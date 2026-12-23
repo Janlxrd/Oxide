@@ -1,4 +1,5 @@
 use anyhow::{Result, anyhow, bail};
+use glow::HasContext;
 use libloading::Library;
 use serde_json::Value;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -90,6 +91,7 @@ pub enum Command {
     Subtitle(Option<i64>),
     AddSubtitle(String, String),
     SubtitleSize(i64),
+    SubtitlePosition(i64),
     Quit,
 }
 
@@ -297,6 +299,10 @@ impl Mpv {
                         self.set("sub-font-size", &size.to_string());
                         Ok(())
                     }
+                    Command::SubtitlePosition(at) => {
+                        self.set("sub-pos", &at.to_string());
+                        Ok(())
+                    }
                     Command::Quit => return,
                 };
                 if let Err(e) = result {
@@ -377,6 +383,7 @@ pub struct Renderer {
     mpv: Arc<Mpv>,
     raw: Raw,
     redraw: *mut Redraw,
+    gl: glow::Context,
 }
 
 unsafe extern "C" fn lookup(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
@@ -390,6 +397,139 @@ unsafe extern "C" fn wake(ctx: *mut c_void) {
     unsafe { (*(ctx as *const Redraw))() }
 }
 
+const TEXTURE_UNITS: u32 = 16;
+const TOGGLES: [u32; 6] = [glow::BLEND, glow::SCISSOR_TEST, glow::STENCIL_TEST, glow::DEPTH_TEST, glow::CULL_FACE, glow::FRAMEBUFFER_SRGB];
+const PIXEL_STORE: [u32; 8] = [
+    glow::UNPACK_ALIGNMENT,
+    glow::UNPACK_ROW_LENGTH,
+    glow::UNPACK_SKIP_ROWS,
+    glow::UNPACK_SKIP_PIXELS,
+    glow::PACK_ALIGNMENT,
+    glow::PACK_ROW_LENGTH,
+    glow::PACK_SKIP_ROWS,
+    glow::PACK_SKIP_PIXELS,
+];
+
+struct GlState {
+    program: Option<glow::Program>,
+    vertex_array: Option<glow::VertexArray>,
+    buffers: [(u32, Option<glow::Buffer>); 4],
+    framebuffers: [(u32, Option<glow::Framebuffer>); 2],
+    active_texture: u32,
+    textures: Vec<(Option<glow::Texture>, Option<glow::Sampler>)>,
+    toggles: [bool; 6],
+    pixel_store: [i32; 8],
+    blend: [u32; 6],
+    viewport: [i32; 4],
+    scissor: [i32; 4],
+    clear: [f32; 4],
+    mask: [bool; 4],
+}
+
+impl GlState {
+    unsafe fn save(gl: &glow::Context) -> Self {
+        unsafe {
+            let buffer = |target, binding| (target, gl.get_parameter_buffer(binding));
+            let int = |name| gl.get_parameter_i32(name) as u32;
+            let four = |name| {
+                let mut v = [0; 4];
+                gl.get_parameter_i32_slice(name, &mut v);
+                v
+            };
+            let active_texture = int(glow::ACTIVE_TEXTURE);
+            let mut clear = [0.0; 4];
+            gl.get_parameter_f32_slice(glow::COLOR_CLEAR_VALUE, &mut clear);
+            let saved = Self {
+                program: gl.get_parameter_program(glow::CURRENT_PROGRAM),
+                vertex_array: gl.get_parameter_vertex_array(glow::VERTEX_ARRAY_BINDING),
+                buffers: [
+                    buffer(glow::ARRAY_BUFFER, glow::ARRAY_BUFFER_BINDING),
+                    buffer(glow::PIXEL_UNPACK_BUFFER, glow::PIXEL_UNPACK_BUFFER_BINDING),
+                    buffer(glow::PIXEL_PACK_BUFFER, glow::PIXEL_PACK_BUFFER_BINDING),
+                    buffer(glow::UNIFORM_BUFFER, glow::UNIFORM_BUFFER_BINDING),
+                ],
+                framebuffers: [
+                    (glow::DRAW_FRAMEBUFFER, gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING)),
+                    (glow::READ_FRAMEBUFFER, gl.get_parameter_framebuffer(glow::READ_FRAMEBUFFER_BINDING)),
+                ],
+                active_texture,
+                textures: (0..TEXTURE_UNITS)
+                    .map(|unit| {
+                        gl.active_texture(glow::TEXTURE0 + unit);
+                        let bound = (gl.get_parameter_texture(glow::TEXTURE_BINDING_2D), gl.get_parameter_sampler(glow::SAMPLER_BINDING));
+                        gl.bind_sampler(unit, None);
+                        bound
+                    })
+                    .collect(),
+                toggles: TOGGLES.map(|t| gl.is_enabled(t)),
+                pixel_store: PIXEL_STORE.map(|p| gl.get_parameter_i32(p)),
+                blend: [
+                    glow::BLEND_SRC_RGB,
+                    glow::BLEND_DST_RGB,
+                    glow::BLEND_SRC_ALPHA,
+                    glow::BLEND_DST_ALPHA,
+                    glow::BLEND_EQUATION_RGB,
+                    glow::BLEND_EQUATION_ALPHA,
+                ]
+                .map(int),
+                viewport: four(glow::VIEWPORT),
+                scissor: four(glow::SCISSOR_BOX),
+                clear,
+                mask: gl.get_parameter_bool_array::<4>(glow::COLOR_WRITEMASK),
+            };
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_vertex_array(None);
+            for (target, _) in saved.buffers {
+                gl.bind_buffer(target, None);
+            }
+            for t in TOGGLES {
+                gl.disable(t);
+            }
+            for p in PIXEL_STORE {
+                gl.pixel_store_i32(p, if matches!(p, glow::UNPACK_ALIGNMENT | glow::PACK_ALIGNMENT) { 4 } else { 0 });
+            }
+            gl.color_mask(true, true, true, true);
+            saved
+        }
+    }
+
+    unsafe fn restore(self, gl: &glow::Context) {
+        unsafe {
+            gl.use_program(self.program);
+            gl.bind_vertex_array(self.vertex_array);
+            for (target, buffer) in self.buffers {
+                gl.bind_buffer(target, buffer);
+            }
+            for (target, framebuffer) in self.framebuffers {
+                gl.bind_framebuffer(target, framebuffer);
+            }
+            for (unit, (texture, sampler)) in self.textures.into_iter().enumerate() {
+                gl.active_texture(glow::TEXTURE0 + unit as u32);
+                gl.bind_texture(glow::TEXTURE_2D, texture);
+                gl.bind_sampler(unit as u32, sampler);
+            }
+            gl.active_texture(self.active_texture);
+            for (t, on) in TOGGLES.into_iter().zip(self.toggles) {
+                if on { gl.enable(t) } else { gl.disable(t) }
+            }
+            for (p, v) in PIXEL_STORE.into_iter().zip(self.pixel_store) {
+                gl.pixel_store_i32(p, v);
+            }
+            let [src, dst, src_alpha, dst_alpha, rgb, alpha] = self.blend;
+            gl.blend_func_separate(src, dst, src_alpha, dst_alpha);
+            gl.blend_equation_separate(rgb, alpha);
+            let [x, y, w, h] = self.viewport;
+            gl.viewport(x, y, w, h);
+            let [x, y, w, h] = self.scissor;
+            gl.scissor(x, y, w, h);
+            let [r, g, b, a] = self.clear;
+            gl.clear_color(r, g, b, a);
+            let [r, g, b, a] = self.mask;
+            gl.color_mask(r, g, b, a);
+        }
+    }
+}
+
 impl Renderer {
     pub fn new(mpv: Arc<Mpv>, get_proc_address: &dyn Fn(&CStr) -> *const c_void, redraw: Redraw) -> Result<Self> {
         let mut raw: Raw = std::ptr::null_mut();
@@ -399,13 +539,19 @@ impl Renderer {
             Param { kind: 2, data: (&raw mut init).cast() },
             Param { kind: 0, data: std::ptr::null_mut() },
         ];
-        let status = unsafe { (mpv.api.render_create)(&mut raw, mpv.raw, params.as_mut_ptr()) };
+        let gl = unsafe { glow::Context::from_loader_function_cstr(get_proc_address) };
+        let status = unsafe {
+            let saved = GlState::save(&gl);
+            let status = (mpv.api.render_create)(&mut raw, mpv.raw, params.as_mut_ptr());
+            saved.restore(&gl);
+            status
+        };
         if status < 0 {
             bail!("Can't draw video: {}", mpv.error(status));
         }
         let redraw = Box::into_raw(Box::new(redraw));
         unsafe { (mpv.api.render_callback)(raw, wake, redraw.cast()) };
-        Ok(Self { mpv, raw, redraw })
+        Ok(Self { mpv, raw, redraw, gl })
     }
 
     pub fn draw(&self, width: u32, height: u32) {
@@ -417,14 +563,26 @@ impl Renderer {
             Param { kind: 12, data: (&raw mut block).cast() },
             Param { kind: 0, data: std::ptr::null_mut() },
         ];
-        unsafe { (self.mpv.api.render)(self.raw, params.as_mut_ptr()) };
+        unsafe {
+            let saved = GlState::save(&self.gl);
+            (self.mpv.api.render)(self.raw, params.as_mut_ptr());
+            saved.restore(&self.gl);
+        }
+    }
+}
+
+impl Renderer {
+    pub fn mpv(&self) -> &Arc<Mpv> {
+        &self.mpv
     }
 }
 
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
+            let saved = GlState::save(&self.gl);
             (self.mpv.api.render_free)(self.raw);
+            saved.restore(&self.gl);
             drop(Box::from_raw(self.redraw));
         }
     }
