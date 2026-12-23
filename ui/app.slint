@@ -390,6 +390,7 @@ export component App inherits Window {
     in property <[TuneRow]> tunes;
     in property <[TrackRow]> chapters;
     in property <bool> sync-subs;
+    in property <bool> look-up-parts;
     in property <bool> has-next;
     in-out property <int> panel;
     in-out property <bool> controls: true;
@@ -445,6 +446,7 @@ export component App inherits Window {
     callback remove-addon(int);
     callback set-autoplay(bool);
     callback set-sync-subs(bool);
+    callback set-look-up-parts(bool);
     callback shift-subs(float);
     callback sync-to-audio();
     callback shift-audio(float);
@@ -701,6 +703,7 @@ export component App inherits Window {
                         Setting { icon: @image-url("img/audio.svg"); title: "Audio language"; detail: "Two or three letter code, like en or jpn"; Mid { al := Field { width: 90 * Theme.u; text: audio-lang; edited(t) => { root.set-langs(t, sub-lang); } } } }
                         Setting { icon: @image-url("img/subs.svg"); title: "Subtitle language"; detail: "Leave empty for no preference"; Mid { sl := Field { width: 90 * Theme.u; text: sub-lang; edited(t) => { root.set-langs(audio-lang, t); } } } }
                         Setting { icon: @image-url("img/subs.svg"); title: "Sync addon subtitles to the audio"; detail: "Listens to a few short parts of the video when you pick one. Uses up to 250 MB."; Mid { Toggle { on: sync-subs; toggled(v) => { root.set-sync-subs(v); } } } }
+                        Setting { icon: @image-url("img/skip-next.svg"); title: "Skip buttons for intros and credits"; detail: "Looks up the times on IntroDB, which gets the IMDb number of what you play."; Mid { Toggle { on: look-up-parts; toggled(v) => { root.set-look-up-parts(v); } } } }
                         Setting {
                             icon: @image-url("img/subs.svg"); title: "Subtitle size"; detail: sub-size; last: true;
                             Mid { Range { width: 200 * Theme.u; height: 24 * Theme.u; value: (sub-size - 24) / 56; picked(v) => { root.set-sub-size(round(24 + v * 56)); } } }

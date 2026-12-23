@@ -27,7 +27,7 @@ Oxide has fewer features, which is part of the difference.
 - Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
 - Playback speed, zoom and stretch, audio delay, volume boost and night mode
 - Subtitle color, weight, outline, background and height
-- Chapters, with a skip button for chapters named intro, recap or credits
+- Chapters, and skip buttons for intros, recaps and credits. The times come from the chapters or from IntroDB
 - Subtitle delay, and automatic sync for addon subtitles. Oxide listens to a few short parts of the video and lines the subtitles up with the speech
 - Usenet streams from addons, with your own providers, a connection limit and read-ahead
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too

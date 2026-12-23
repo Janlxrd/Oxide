@@ -6,7 +6,7 @@ use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
 use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle, next_match};
 use nuvio::subsync::{self, Fit};
-use nuvio::tune::{self, TUNES};
+use nuvio::tune::{self, Part, TUNES};
 use nuvio::usenet::Usenet;
 use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
@@ -43,6 +43,8 @@ pub struct Session {
     speed: f64,
     audio_delay: f64,
     chapter: Option<usize>,
+    parts: Vec<Part>,
+    skip: Option<Part>,
     listening: Arc<AtomicBool>,
     id: u64,
     saved_at: i64,
@@ -172,7 +174,7 @@ impl Core {
             let mpv = Mpv::open(&dll)?;
             let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
             MPV.set(Some(mpv));
-            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
+            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
         }
         Ok(self.player.as_mut().unwrap())
     }
@@ -196,6 +198,8 @@ impl Core {
                 s.snapshot = Snapshot::default();
                 s.subtitles.clear();
                 s.picked_subtitle = None;
+                s.parts.clear();
+                s.skip = None;
                 s.ended = false;
             }
             Err(e) => return self.toast(e.to_string()),
@@ -221,6 +225,8 @@ impl Core {
         self.time_subtitles(0.0, 1.0);
         self.shift_audio(0.0);
         self.show_chapter(None);
+        self.ui.set_skip_part("".into());
+        self.find_parts(id, &target);
         self.load_subtitles(id, stream.subtitles.clone());
         match stream.source.clone() {
             Source::Torrent { hash, file_idx, trackers } => {
@@ -328,6 +334,7 @@ impl Core {
         if at != chapter || before.chapters != now.chapters {
             self.show_chapter(at);
         }
+        self.show_skip(now.position);
         if before.tracks != now.tracks {
             let rows = |kind: &str| ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == kind && !t.external).map(|t| TrackRow { id: t.id as i32, label: t.label.as_str().into(), selected: t.selected }).collect::<Vec<_>>()));
             self.ui.set_audio(rows("audio"));
@@ -545,9 +552,37 @@ impl Core {
         s.chapter = at;
         let all = &s.snapshot.chapters;
         let rows: Vec<TrackRow> = all.iter().enumerate().map(|(i, c)| TrackRow { id: i as i32, label: format!("{}  {}", time(c.0), c.1).into(), selected: at == Some(i) }).collect();
-        let skip = at.filter(|i| *i + 1 < all.len()).and_then(|i| tune::part_to_skip(&all[i].1)).unwrap_or_default();
         self.ui.set_chapters(ModelRc::new(VecModel::from(rows)));
-        self.ui.set_skip_part(skip.into());
+    }
+
+    fn show_skip(&mut self, at: f64) {
+        let Some(s) = self.player.as_mut() else { return };
+        let skip = tune::part_at(&s.snapshot.chapters, &s.parts, at);
+        if skip != s.skip {
+            self.ui.set_skip_part(skip.as_ref().map_or("", |p| p.label).into());
+            s.skip = skip;
+        }
+    }
+
+    fn find_parts(&self, id: u64, target: &Target) {
+        if self.state.no_skip_lookup || !target.meta.id.starts_with("tt") {
+            return;
+        }
+        let mut query = vec![("imdb_id", target.meta.id.clone())];
+        match &target.video {
+            Some(v) => query.extend([("season", v.season.to_string()), ("episode", v.episode.to_string())]),
+            None => query.push(("is_movie", "true".into())),
+        }
+        let request = self.http.get("https://api.introdb.app/segments").query(&query).timeout(Duration::from_secs(10));
+        self.rt.spawn(async move {
+            let Ok(got) = async { request.send().await?.error_for_status()?.json::<serde_json::Value>().await }.await else { return };
+            let parts = tune::known_parts(&got);
+            post(move |c| {
+                if let Some(s) = c.player.as_mut().filter(|s| s.id == id) {
+                    s.parts = parts;
+                }
+            });
+        });
     }
 
     pub fn pick_chapter(&mut self, i: usize) {
@@ -557,8 +592,8 @@ impl Core {
     }
 
     pub fn skip_part(&mut self) {
-        if let Some(at) = self.player.as_ref().and_then(|s| s.chapter) {
-            self.pick_chapter(at + 1);
+        if let Some(p) = self.player.as_ref().and_then(|s| s.skip.clone()) {
+            self.seek(p.to);
         }
     }
 

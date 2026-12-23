@@ -106,6 +106,7 @@ pub struct State {
     pub no_hover: bool,
     pub season_text: bool,
     pub no_sub_sync: bool,
+    pub no_skip_lookup: bool,
     pub tunes: HashMap<String, usize>,
     pub time_left: bool,
     pub usenet: crate::usenet::Settings,

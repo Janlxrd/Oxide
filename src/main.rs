@@ -95,6 +95,7 @@ fn wire(ui: &App) {
     });
     ui.on_remove_provider(|i| with(|c| c.remove_provider(i as usize)));
     ui.on_toggle_provider(|i| with(|c| c.change(|s| s.usenet.providers[i as usize].enabled ^= true)));
+    ui.on_set_look_up_parts(|v| with(|c| c.change(|s| s.no_skip_lookup = !v)));
     ui.on_set_sync_subs(|v| with(|c| c.change(|s| s.no_sub_sync = !v)));
     ui.on_set_autoplay(|v| with(|c| c.change(|s| s.autoplay_next = v)));
     ui.on_set_torrents(|v| with(|c| c.change(|s| s.allow_torrents = v)));

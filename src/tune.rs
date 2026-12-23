@@ -1,3 +1,4 @@
+use serde_json::Value;
 use std::collections::HashMap;
 
 type Options = &'static [(&'static str, &'static [(&'static str, &'static str)])];
@@ -44,7 +45,34 @@ pub fn settings(picks: &HashMap<String, usize>) -> Vec<(&'static str, String)> {
     all().filter(|s| s.0 != "af").map(|s| (s.0, s.1.to_string())).chain([("af", filters.join(","))]).collect()
 }
 
-pub fn part_to_skip(chapter: &str) -> Option<&'static str> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub from: f64,
+    pub to: f64,
+    pub label: &'static str,
+}
+
+pub fn chapter_parts(chapters: &[(f64, String)]) -> Vec<Part> {
+    chapters.windows(2).filter_map(|c| Some(Part { from: c[0].0, to: c[1].0, label: part_to_skip(&c[0].1)? })).collect()
+}
+
+pub fn known_parts(v: &Value) -> Vec<Part> {
+    [("recap", "Skip recap"), ("intro", "Skip intro"), ("outro", "Skip credits")]
+        .into_iter()
+        .filter_map(|(key, label)| Some(Part { from: v[key]["start_sec"].as_f64()?, to: v[key]["end_sec"].as_f64()?, label }))
+        .filter(|p| p.from >= 0.0 && p.to > p.from)
+        .collect()
+}
+
+pub fn part_at(chapters: &[(f64, String)], known: &[Part], at: f64) -> Option<Part> {
+    let mut all = chapter_parts(chapters);
+    if all.is_empty() {
+        all = known.to_vec();
+    }
+    all.into_iter().find(|p| at >= p.from && at < p.to - 1.0)
+}
+
+fn part_to_skip(chapter: &str) -> Option<&'static str> {
     let name = chapter.trim().to_lowercase();
     let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).collect();
     let has = |all: &[&str]| all.iter().any(|w| words.contains(w));
@@ -71,6 +99,19 @@ mod tests {
         assert_eq!(of(&[("speed", 4)], "speed"), "1.5");
         assert_eq!(of(&[("speed", 99)], "speed"), "1");
         assert_eq!(of(&[("boost", 2), ("night", 1)], "af").matches("lavfi").count(), 2);
+    }
+
+    #[test]
+    fn finds_the_part_to_skip() {
+        let v = serde_json::json!({"intro": {"start_sec": 314.5, "end_sec": 331}, "recap": null, "outro": {"start_sec": 90, "end_sec": 80}});
+        let known = known_parts(&v);
+        assert_eq!(known, [Part { from: 314.5, to: 331.0, label: "Skip intro" }]);
+        let named = [(0.0, "Recap".to_string()), (30.0, "Part 1".to_string()), (90.0, "Credits".to_string())];
+        assert_eq!(part_at(&[], &known, 320.0).unwrap().to, 331.0);
+        assert_eq!(part_at(&[], &known, 330.5), None);
+        assert_eq!(part_at(&named, &known, 10.0).unwrap().to, 30.0);
+        assert_eq!(part_at(&named, &known, 320.0), None);
+        assert_eq!(part_at(&named[1..2], &known, 320.0).unwrap().label, "Skip intro");
     }
 
     #[test]

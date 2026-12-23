@@ -1786,6 +1786,7 @@ impl Core {
         let s = &self.state;
         self.ui.set_autoplay(s.autoplay_next);
         self.ui.set_sync_subs(!s.no_sub_sync);
+        self.ui.set_look_up_parts(!s.no_skip_lookup);
         self.ui.global::<Hover>().set_enabled(!s.no_hover);
         self.ui.set_torrents(s.allow_torrents);
         self.ui.set_audio_lang(s.audio_lang.as_str().into());
