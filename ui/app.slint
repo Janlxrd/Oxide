@@ -450,7 +450,7 @@ export component App inherits Window {
                                 if profiles.length > 0 : Mid { Dropdown { options: profiles; current: profile; picked(i) => { root.pick-profile(i); } } }
                             }
                             Setting {
-                                icon: @image-url("img/refresh.svg"); title: "Send changes to Nuvio"; detail: "Your library, watched marks and progress on this profile. Saves a backup on this PC first."; last: true;
+                                icon: @image-url("img/refresh.svg"); title: "Send changes to Nuvio"; detail: "Experimental. Your library, watched marks and progress on this profile. Saves a backup on this PC first."; last: true;
                                 Mid { Toggle { on: two-way; toggled(v) => { root.set-two-way(v); } } }
                             }
                         }
