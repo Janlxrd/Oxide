@@ -1,4 +1,5 @@
-use crate::{AddonRow, App, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, StreamRow, Tag, folder, offline, playback};
+use crate::sources::Picking;
+use crate::{AddonRow, App, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
 use anyhow::{Result, anyhow};
 use crate::editor::Draft;
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
@@ -126,9 +127,9 @@ pub enum Action {
 
 pub type Choice = (&'static str, String, Action);
 
-struct Found {
-    addon: String,
-    streams: Vec<Stream>,
+pub struct Found {
+    pub addon: String,
+    pub streams: Vec<Stream>,
 }
 
 pub struct Core {
@@ -162,7 +163,7 @@ pub struct Core {
     pub grid_gen: u64,
     hero_gen: u64,
     search_gen: u64,
-    stream_gen: u64,
+    pub stream_gen: u64,
     toast_gen: u64,
     pub grid: Rc<VecModel<Poster>>,
     pub grid_source: Option<(Manifest, Catalog)>,
@@ -187,11 +188,12 @@ pub struct Core {
     pub draft: Option<Draft>,
     pub target: Option<Target>,
     pub listed: Option<Target>,
-    found: Vec<Option<Found>>,
-    failed: usize,
+    pub found: Vec<Option<Found>>,
+    pub failed: usize,
+    pub picking: Picking,
     hover_gen: u64,
     hovered: Option<Meta>,
-    stream_filter: Option<String>,
+    pub stream_filter: Option<String>,
     pub shown_streams: Vec<Stream>,
     waiting_torrent: Option<Stream>,
     pub grid_metas: Vec<Meta>,
@@ -424,6 +426,7 @@ impl Core {
             listed: None,
             found: vec![],
             failed: 0,
+            picking: Picking::default(),
             hover_gen: 0,
             hovered: None,
             stream_filter: None,
@@ -663,9 +666,10 @@ impl Core {
         }
         let to = self.history.pop().unwrap_or(self.ui.get_section());
         self.ui.set_page(to);
-        if from == Page::Player && to == Page::Streams && self.listed.as_ref().map(Target::id) != self.target.as_ref().map(Target::id) {
-            if let Some(t) = self.target.clone() {
-                self.list_streams(t);
+        if from == Page::Player && to == Page::Streams {
+            match self.target.clone() {
+                Some(t) if self.listed.as_ref().map(Target::id) != Some(t.id()) => self.list_streams(t),
+                _ => self.show_streams(),
             }
         }
         if to == Page::Details {
@@ -1734,11 +1738,12 @@ impl Core {
             None => {
                 self.list_streams(target);
                 self.go(Page::Streams);
+                self.pick_for_me();
             }
         }
     }
 
-    fn watching_listed(&self) -> bool {
+    pub fn watching_listed(&self) -> bool {
         self.ui.get_page() == Page::Player && self.listed.as_ref().map(Target::id) == self.target.as_ref().map(Target::id)
     }
 
@@ -1757,6 +1762,7 @@ impl Core {
         self.shown_streams.clear();
         self.stream_filter = None;
         self.failed = 0;
+        self.start_picking();
         let (kind, video) = (target.meta.kind.clone(), target.id().to_string());
         self.listed = Some(target.clone());
         self.target = Some(target);
@@ -1772,7 +1778,9 @@ impl Core {
                         return;
                     }
                     c.failed += usize::from(got.is_err());
-                    c.found[i] = Some(Found { addon: m.name, streams: got.unwrap_or_default() });
+                    let streams = got.unwrap_or_default();
+                    c.check_ready(&streams);
+                    c.found[i] = Some(Found { addon: m.name, streams });
                     c.show_streams();
                 });
             });
@@ -1781,51 +1789,13 @@ impl Core {
 
     pub fn reload_streams(&mut self) {
         if let Some(t) = self.listed.clone() {
+            self.picking.ready.clear();
             self.list_streams(t);
         }
     }
 
-    fn show_streams(&mut self) {
-        let waiting = self.found.iter().filter(|f| f.is_none()).count();
-        let mut names: Vec<SharedString> = vec!["All".into()];
-        let mut rows = vec![];
-        self.shown_streams.clear();
-        let playing = self.player.as_ref().filter(|_| self.watching_listed()).and_then(|s| s.stream.clone());
-        let mut current = 0;
-        for f in self.found.iter().flatten().filter(|f| !f.streams.is_empty()) {
-            names.push(f.addon.as_str().into());
-            if self.stream_filter.as_ref() == Some(&f.addon) {
-                current = names.len() as i32 - 1;
-            }
-            if self.stream_filter.as_ref().is_some_and(|x| *x != f.addon) {
-                continue;
-            }
-            for (i, s) in f.streams.iter().enumerate() {
-                let tags: Vec<_> = s.tags().into_iter().map(|t| Tag { label: t.label.into(), color: slint::Color::from_argb_encoded(0xff000000 | t.color) }).collect();
-                let group = if i == 0 { f.addon.as_str() } else { "" };
-                rows.push(StreamRow { index: self.shown_streams.len() as i32, group: group.into(), name: s.name.as_str().into(), detail: s.description.trim().into(), tags: ModelRc::new(VecModel::from(tags)), playing: playing.as_ref() == Some(s) });
-                self.shown_streams.push(s.clone());
-            }
-        }
-        let mut note = if self.found.is_empty() {
-            "None of your addons has streams for this title.".to_string()
-        } else {
-            format!("{} streams", rows.len())
-        };
-        if waiting > 0 {
-            note.push_str(&format!(", waiting for {waiting} more addon{}", if waiting == 1 { "" } else { "s" }));
-        }
-        if self.failed > 0 {
-            note.push_str(&format!(", {} didn't answer", self.failed));
-        }
-        self.ui.set_streams_busy(waiting > 0);
-        self.ui.set_streams_note(note.into());
-        self.ui.set_stream_addons(ModelRc::new(VecModel::from(names)));
-        self.ui.set_stream_addon(current);
-        self.ui.set_streams(ModelRc::new(VecModel::from(rows)));
-    }
-
     pub fn filter_streams(&mut self, index: i32) {
+        self.stop_picking();
         let names: Vec<&String> = self.found.iter().flatten().filter(|f| !f.streams.is_empty()).map(|f| &f.addon).collect();
         self.stream_filter = usize::try_from(index - 1).ok().and_then(|i| names.get(i)).map(|n| n.to_string());
         self.show_streams();
@@ -1833,6 +1803,7 @@ impl Core {
 
     pub fn pick_stream(&mut self, index: usize) {
         let Some(stream) = self.shown_streams.get(index).cloned() else { return };
+        self.stop_picking();
         self.target = self.listed.clone();
         if self.ui.get_page() == Page::Player {
             self.restart = None;
@@ -1843,7 +1814,7 @@ impl Core {
                 self.toast("Add a Usenet provider in Settings to play this");
             }
             Source::Usenet { .. } => self.play(stream),
-            Source::Torrent { .. } if self.state.allow_torrents => self.play(stream),
+            Source::Torrent { hash, .. } if self.state.allow_torrents || self.debrid_takes(hash).is_some() => self.play(stream),
             Source::Torrent { .. } => {
                 self.waiting_torrent = Some(stream);
                 self.ui.set_ask_torrents(true);
@@ -1894,6 +1865,7 @@ impl Core {
 
     pub fn show_settings(&mut self) {
         let s = &self.state;
+        self.show_rules();
         self.ui.set_autoplay(s.autoplay_next);
         self.ui.set_sync_subs(!s.no_sub_sync);
         self.ui.set_look_up_parts(!s.no_skip_lookup);

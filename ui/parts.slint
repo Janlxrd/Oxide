@@ -9,6 +9,9 @@ export struct StreamRow { index: int, group: string, name: string, detail: strin
 export struct DownloadRow { id: string, header: string, action: string, title: string, subtitle: string, note: string, failed: bool, active: bool, progress: float, button: string, wide: bool, image: image, ready: bool }
 export struct CollectionRow { title: string, detail: string, key: string, on: bool, options: [string], picked: int }
 export struct CollectionForm { title: string, pinned: bool, all-tab: bool, view: int, cover: string, gif: string, emoji: string, hide-title: bool, shape: int }
+export struct Pick { label: string, on: bool }
+export struct PickRow { title: string, picks: [Pick] }
+export struct DebridRow { name: string, detail: string, page: string, connected: bool, used: bool }
 export struct TuneRow { id: int, panel: int, title: string, options: [string], picked: int }
 export struct TrackRow { id: int, label: string, selected: bool }
 export struct AddonRow { name: string, detail: string, enabled: bool }

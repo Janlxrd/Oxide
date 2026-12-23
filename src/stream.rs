@@ -110,7 +110,14 @@ pub struct Tag {
     pub color: u32,
 }
 
-fn words(src: &str) -> Vec<String> {
+pub fn any_way(words: &[String], ways: &str) -> bool {
+    ways.split('|').any(|way| {
+        let way: Vec<&str> = way.split(' ').collect();
+        words.windows(way.len()).any(|w| w == way)
+    })
+}
+
+pub fn words(src: &str) -> Vec<String> {
     let mut out = vec![];
     for w in src.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '+').filter(|w| !w.is_empty()) {
         match ["ddpa", "ddp", "dd+", "dd", "eac3", "ac3", "truehd", "dts"].iter().find(|a| w.strip_prefix(**a).is_some_and(|r| r.len() == 1 && r.as_bytes()[0].is_ascii_digit())) {
@@ -136,14 +143,10 @@ impl Stream {
     pub fn tags(&self) -> Vec<Tag> {
         let src = format!("{}\n{}\n{}", self.filename.as_deref().unwrap_or_default(), self.name, self.description);
         let words = words(&src);
-        let has = |way: &str| {
-            let way: Vec<&str> = way.split(' ').collect();
-            words.windows(way.len()).any(|w| w == way)
-        };
         let tag = |label: &str, color| Tag { label: label.into(), color };
         let mut out: Vec<Tag> = TAGS
             .iter()
-            .filter_map(|group| group.iter().find(|(_, _, ways)| ways.split('|').any(has)))
+            .filter_map(|group| group.iter().find(|(_, _, ways)| any_way(&words, ways)))
             .map(|(label, color, _)| tag(label, *color))
             .collect();
         out.extend(channels(&src).map(|c| tag(c, GRAY)));

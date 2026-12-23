@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
+export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
 
 component Big inherits Text {
     color: Theme.text;
@@ -431,6 +431,27 @@ export component App inherits Window {
     in property <bool> usenet-local;
     in property <[AddonRow]> providers;
     property <bool> edit-provider;
+    in property <[CollectionRow]> auto-rows;
+    in property <[CollectionRow]> list-rows;
+    in property <[PickRow]> pick-rows;
+    in property <bool> auto-words;
+    in property <string> want-words;
+    in property <string> avoid-words;
+    in property <bool> show-unready;
+    in property <bool> debrid-on;
+    in property <[DebridRow]> debrids;
+    in property <bool> debrid-busy;
+    in property <string> debrid-error;
+    in-out property <int> connecting: -1;
+    callback set-rule(string, int);
+    callback toggle-rule(int, string);
+    callback reset-rules();
+    callback set-rule-words(string, string);
+    callback set-debrid-on(bool);
+    callback connect-debrid(int, string);
+    callback cancel-debrid();
+    callback remove-debrid(int);
+    callback use-debrid(int);
     property <ProviderForm> form;
     in property <int> editor-level;
     in property <CollectionForm> collection-form;
@@ -792,6 +813,7 @@ export component App inherits Window {
                     alignment: start;
                     Category { icon: @image-url("img/person.svg"); text: "Account"; active: category == 0; clicked => { category = 0; } }
                     Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { category = 1; } }
+                    Category { icon: @image-url("img/source.svg"); text: "Streams"; active: category == 6; clicked => { category = 6; } }
                     Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { category = 2; } }
                     Category { icon: @image-url("img/home.svg"); text: "Home"; active: category == 3; clicked => { category = 3; } }
                     Category { icon: @image-url("img/folder.svg"); text: "Collections"; active: category == 5; clicked => { category = 5; root.open-collections(); } }
@@ -809,7 +831,7 @@ export component App inherits Window {
                     padding: 34 * Theme.u;
                     spacing: 18 * Theme.u;
                     alignment: start;
-                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : category == 3 ? "Home" : category == 4 ? "Usenet" : editor-level == 0 ? "Collections" : editor-level == 1 ? "Collection" : editor-level == 2 ? "Folder" : "Choose lists"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
+                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : category == 3 ? "Home" : category == 4 ? "Usenet" : category == 6 ? "Streams" : editor-level == 0 ? "Collections" : editor-level == 1 ? "Collection" : editor-level == 2 ? "Folder" : "Choose lists"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
                     if category == 0 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         if signed-in : Panel {
@@ -891,6 +913,60 @@ export component App inherits Window {
                                 Mid { Btn { text: "Edit"; clicked => { form = root.open-provider(i); edit-provider = true; } } }
                                 Mid { Btn { text: "Remove"; clicked => { root.remove-provider(i); } } }
                                 Mid { Toggle { on: p.enabled; toggled => { root.toggle-provider(i); } } }
+                            }
+                        }
+                    }
+                    if category == 6 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        Panel {
+                            for r[i] in auto-rows : Setting {
+                                icon: @image-url("img/play.svg"); title: r.title; detail: r.detail; last: i == auto-rows.length - 1 && !auto-words;
+                                Mid { Dropdown { options: r.options; current: r.picked; picked(o) => { root.set-rule(r.key, o); } } }
+                            }
+                            if auto-words : Setting { icon: @image-url("img/search.svg"); title: "Must have"; detail: "Separate words with commas. Use | for either one, like 1080p, web-dl|bluray"; Mid { ww := Field { width: 300 * Theme.u; text: want-words; edited(t) => { root.set-rule-words(t, avoid-words); } } } }
+                            if auto-words : Setting { icon: @image-url("img/search.svg"); title: "Must not have"; detail: "Like cam, hdts"; last: true; Mid { aw := Field { width: 300 * Theme.u; text: avoid-words; edited(t) => { root.set-rule-words(want-words, t); } } } }
+                        }
+                        Panel {
+                            Setting { icon: @image-url("img/link.svg"); title: "Play torrents through a debrid account"; detail: "The service sends you the file, so other people don't see your IP address. Files you play are added to your account there."; Mid { Toggle { on: debrid-on; toggled(v) => { root.set-debrid-on(v); } } } }
+                            Setting { icon: @image-url("img/source.svg"); title: "Show torrents that aren't ready"; detail: "TorBox and Premiumize say which ones they have. The others need \"Play torrents directly\"."; Mid { Toggle { on: show-unready; toggled(v) => { root.set-rule("unready", v ? 1 : 0); } } } }
+                            for d[i] in debrids : VerticalLayout {
+                                Setting {
+                                    icon: @image-url("img/person.svg"); title: d.name; detail: d.detail; last: i == debrids.length - 1 || connecting == i;
+                                    if d.connected && !d.used : Mid { Btn { text: "Use this one"; clicked => { root.use-debrid(i); } } }
+                                    if d.connected : Mid { Btn { text: "Disconnect"; clicked => { root.remove-debrid(i); } } }
+                                    if !d.connected : Mid { Btn { text: connecting == i ? "Cancel" : "Connect"; primary: connecting != i; clicked => { root.cancel-debrid(); connecting = connecting == i ? -1 : i; } } }
+                                }
+                                if connecting == i : VerticalLayout {
+                                    padding: 20 * Theme.u;
+                                    padding-top: 0;
+                                    spacing: 8 * Theme.u;
+                                    HorizontalLayout {
+                                        spacing: 10 * Theme.u;
+                                        dk := Field { horizontal-stretch: 1; password: true; placeholder: "Your " + d.name + " API key"; accepted(t) => { root.connect-debrid(i, t); } }
+                                        Mid { Btn { text: debrid-busy ? "Checking" : "Save"; primary: true; enabled: !debrid-busy; clicked => { root.connect-debrid(i, dk.text); } } }
+                                    }
+                                    Note { text: debrid-error != "" ? debrid-error : "Get your key at " + d.page + ". It stays on this PC."; }
+                                }
+                            }
+                        }
+                        Panel {
+                            for r[i] in list-rows : Setting {
+                                icon: @image-url("img/source.svg"); title: r.title; detail: r.detail; last: false;
+                                Mid { Dropdown { options: r.options; current: r.picked; picked(o) => { root.set-rule(r.key, o); } } }
+                            }
+                            VerticalLayout {
+                                padding: 20 * Theme.u;
+                                spacing: 16 * Theme.u;
+                                for row[r] in pick-rows : VerticalLayout {
+                                    spacing: 8 * Theme.u;
+                                    Text { text: row.title; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; }
+                                    FlexboxLayout {
+                                        flex-wrap: wrap;
+                                        spacing: 8 * Theme.u;
+                                        for p in row.picks : Btn { text: p.label; height: 34 * Theme.u; primary: p.on; clicked => { root.toggle-rule(r, p.label); } }
+                                    }
+                                }
+                                HorizontalLayout { alignment: start; Btn { text: "Reset sorting and filters"; clicked => { root.reset-rules(); } } }
                             }
                         }
                     }

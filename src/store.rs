@@ -121,6 +121,8 @@ pub struct State {
     pub tunes: HashMap<String, usize>,
     pub time_left: bool,
     pub usenet: crate::usenet::Settings,
+    pub rules: crate::pick::Rules,
+    pub debrid: crate::debrid::Settings,
     pub collections: Vec<Collection>,
     pub collection_rows: Vec<serde_json::Value>,
     pub addons: Vec<Entry>,

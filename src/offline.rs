@@ -242,6 +242,7 @@ impl Core {
     pub fn play_download(&mut self, id: i64) {
         let dir = self.dir.clone();
         let Some(d) = self.download(id).cloned() else { return };
+        self.stop_picking();
         let path = d.path(&dir);
         if !path.is_file() {
             self.toast("This file was deleted from the downloads folder");

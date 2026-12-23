@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow};
 use nuvio::engine::Engine;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
 use nuvio::store::{Change, Progress};
-use nuvio::stream::{Source, Stream, Subtitle, next_match};
+use nuvio::stream::{Source, Stream, Subtitle};
 use nuvio::subsync::{self, Fit};
 use nuvio::tune::{self, Part, TUNES};
 use nuvio::usenet::Usenet;
@@ -240,6 +240,20 @@ impl Core {
         self.load_subtitles(id, stream.subtitles.clone());
         match stream.source.clone() {
             Source::Torrent { hash, file_idx, trackers } => {
+                if let Some(d) = self.debrid_takes(&hash) {
+                    let want = self.wanted(hash, trackers, file_idx, stream.filename.clone());
+                    self.rt.spawn(async move {
+                        let got = d.link(&want).await;
+                        post(move |c| match got {
+                            Ok(url) => c.load_media(id, url, vec![]),
+                            Err(e) => c.playback_failed(id, e.to_string()),
+                        });
+                    });
+                    return;
+                }
+                if !self.state.allow_torrents {
+                    return self.playback_failed(id, "torrents are turned off in Settings".into());
+                }
                 let (engine, dir, current) = (self.engine.clone(), self.dir.clone(), self.start_id.clone());
                 self.rt.spawn_blocking(move || {
                     let engine = match self::engine(&engine, &dir) {
@@ -315,6 +329,9 @@ impl Core {
 
     fn playback_failed(&mut self, id: u64, why: String) {
         if self.player.as_ref().is_some_and(|s| s.id == id) && self.ui.get_page() == Page::Player {
+            if self.try_another() {
+                return;
+            }
             self.ui.set_player_loading(false);
             self.ui.set_player_error(format!("This stream didn't play: {why}").into());
         }
@@ -571,21 +588,9 @@ impl Core {
         });
     }
 
-    fn find_same(&self, next: &Target, previous: Stream, then: impl FnOnce(&mut Core, Option<Stream>) + Send + 'static) {
-        let source = self.state.manifests().into_iter().find(|m| m.name == previous.addon);
-        let (client, kind, id) = (self.client.clone(), next.meta.kind.clone(), next.id().to_string());
-        self.rt.spawn(async move {
-            let streams = match &source {
-                Some(m) => client.streams(m, &kind, &id).await.unwrap_or_default(),
-                None => vec![],
-            };
-            let found = next_match(&streams, &previous).cloned();
-            post(move |c| then(c, found));
-        });
-    }
-
     fn switch_to(&mut self, next: Target, ready: Option<Stream>) {
         let Some(previous) = self.player.as_ref().and_then(|s| s.stream.clone()) else { return };
+        self.stop_picking();
         self.record_progress();
         let id = self.start_id.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(s) = self.player.as_mut() {

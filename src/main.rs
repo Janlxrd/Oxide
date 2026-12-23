@@ -7,6 +7,7 @@ mod editor;
 mod folder;
 mod offline;
 mod playback;
+mod sources;
 
 use crate::core::{Core, with};
 use nuvio::store::State;
@@ -121,6 +122,7 @@ fn wire(ui: &App) {
     ui.on_sync_to_audio(|| with(|c| c.sync_subtitles(true)));
     ui.on_controls_moved(|| with(|c| c.place_subtitles()));
     editor::connect(&ui);
+    sources::connect(&ui);
     ui.on_next_episode(|| with(|c| c.next_episode(false)));
     ui.on_close_next(|| with(Core::close_next));
     ui.on_show_episodes(|| with(Core::show_player_episodes));

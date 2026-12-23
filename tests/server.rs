@@ -261,3 +261,72 @@ async fn restore_only_puts_back_what_is_missing() {
     assert_eq!(sent[2].1["p_addons"].as_array().unwrap().len(), 2);
     assert_eq!(sent[3].1["p_collections_json"], json!([{"id": "x"}, {"id": "y", "folders": [{"any": true}]}]));
 }
+
+fn debrid(base: String, service: nuvio::debrid::Service) -> nuvio::debrid::Debrid {
+    nuvio::debrid::Debrid { http: reqwest::Client::new(), base, service, key: "k1".into() }
+}
+
+fn episode_two() -> nuvio::debrid::Wanted {
+    nuvio::debrid::Wanted { hash: "aa".into(), trackers: vec![], filename: None, file_idx: None, episode: Some((1, 2)) }
+}
+
+#[tokio::test]
+async fn torbox_finds_ready_torrents_and_the_episode() {
+    let (base, log) = serve(|line, _, _| match line {
+        l if l.contains("checkcached") => (200, json!({"success": true, "data": {"AA": {"name": "x"}}}).to_string()),
+        l if l.contains("createtorrent") => (200, json!({"success": true, "data": {"torrent_id": 7}}).to_string()),
+        l if l.contains("mylist") => (200, json!({"success": true, "data": {"files": [{"id": 3, "name": "S/s01e01.mkv", "size": 9}, {"id": 4, "name": "S/s01e02.mkv", "size": 5}]}}).to_string()),
+        _ => (200, json!({"success": true, "data": "https://cdn/x.mkv"}).to_string()),
+    })
+    .await;
+    let d = debrid(base, nuvio::debrid::Service::TorBox);
+    let ready = d.ready(&["aa".into(), "bb".into()]).await.unwrap();
+    assert_eq!((ready["aa"], ready["bb"]), (true, false));
+    assert_eq!(d.link(&episode_two()).await.unwrap(), "https://cdn/x.mkv");
+    let log = log.lock().unwrap();
+    assert!(log.iter().all(|l| l.1 == "Bearer k1"));
+    assert!(log[1].2.contains("add_only_if_cached") && log[3].0.contains("torrent_id=7&file_id=4"));
+}
+
+#[tokio::test]
+async fn real_debrid_removes_what_is_not_ready() {
+    for ready in [true, false] {
+        let picked = Arc::new(Mutex::new(false));
+        let (base, log) = serve(move |line, _, _| match line {
+            l if l.contains("addMagnet") => (201, json!({"id": "T1"}).to_string()),
+            l if l.contains("selectFiles") => {
+                *picked.lock().unwrap() = true;
+                (204, String::new())
+            }
+            l if l.contains("/info/") => {
+                let status = if !*picked.lock().unwrap() { "waiting_files_selection" } else if ready { "downloaded" } else { "downloading" };
+                (200, json!({"status": status, "files": [{"id": 1, "path": "/s01e01.mkv", "bytes": 9}, {"id": 2, "path": "/s01e02.mkv", "bytes": 5}], "links": ["https://rd/a"]}).to_string())
+            }
+            l if l.contains("unrestrict") => (200, json!({"download": "https://cdn/rd.mkv"}).to_string()),
+            _ => (204, String::new()),
+        })
+        .await;
+        let got = debrid(base, nuvio::debrid::Service::RealDebrid).link(&episode_two()).await;
+        let log = log.lock().unwrap();
+        assert!(log.iter().any(|l| l.0.contains("selectFiles") && l.2 == "files=2"));
+        assert_eq!(log.iter().any(|l| l.0.starts_with("DELETE") && l.0.ends_with("/T1")), !ready);
+        assert_eq!(got.ok(), ready.then(|| "https://cdn/rd.mkv".to_string()));
+    }
+}
+
+#[tokio::test]
+async fn premiumize_and_wrong_keys() {
+    let (base, _) = serve(|line, auth, _| match line {
+        _ if auth != "Bearer k1" => (200, json!({"status": "error", "message": "no"}).to_string()),
+        l if l.contains("cache/check") => (200, json!({"status": "success", "response": [false, true]}).to_string()),
+        l if l.contains("directdl") => (200, json!({"status": "success", "content": [{"path": "a/s01e02.mkv", "size": 5, "link": "https://cdn/pm.mkv"}]}).to_string()),
+        _ => (200, json!({"status": "success"}).to_string()),
+    })
+    .await;
+    let good = debrid(base, nuvio::debrid::Service::Premiumize);
+    assert!(good.check_key().await.is_ok());
+    assert!(good.ready(&["aa".into(), "bb".into()]).await.unwrap()["bb"]);
+    assert_eq!(good.link(&episode_two()).await.unwrap(), "https://cdn/pm.mkv");
+    let bad = nuvio::debrid::Debrid { key: "k2".into(), ..good };
+    assert_eq!(bad.check_key().await.unwrap_err().to_string(), "Premiumize didn't accept your key");
+}

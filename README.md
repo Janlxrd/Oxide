@@ -23,6 +23,8 @@ Oxide has fewer features, which is part of the difference.
 - Season posters on series pages, with a switch to a plain list
 - A preview card when you rest the mouse on a poster
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
+- Sort and filter sources by quality, size, language, codec and more, or let Oxide pick one when you press Play
+- Torrents through your own TorBox, Real-Debrid or Premiumize account, with a tag on the ones that are ready
 - A Sources panel in the player to switch streams while you watch
 - Resume, audio and subtitle tracks, and subtitle size
 - A next episode card at the credits that starts the same source by itself, and an episodes panel in the player
@@ -43,7 +45,8 @@ Oxide has fewer features, which is part of the difference.
 - No Trakt, Simkl, watch parties, or plugins.
 - Subtitle sync covers a fixed shift and a different frame rate. It can't fix subtitles made for a different cut.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
-- Torrents are off until you allow them.
+- Torrents are off until you allow them or connect a debrid account. Downloads of torrents always connect directly.
+- You can't browse the files that are already in your debrid account.
 - Downloads run only while Oxide is open, and playlist streams (.m3u8, .mpd) can't be downloaded.
 
 Oxide does not host or provide any content. What you see depends on the addons you add.
