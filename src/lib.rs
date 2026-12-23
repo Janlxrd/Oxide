@@ -9,3 +9,4 @@ pub mod player;
 pub mod store;
 pub mod stream;
 pub mod sync;
+pub mod usenet;

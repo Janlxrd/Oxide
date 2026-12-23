@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, StreamRow, Tag, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem, Hover }
+export { Poster, FeedRow, Episode, StreamRow, Tag, DownloadRow, TrackRow, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
 
 component Big inherits Text {
     color: Theme.text;
@@ -209,6 +209,13 @@ component Mid inherits VerticalLayout {
     alignment: center;
 }
 
+component Labeled inherits VerticalLayout {
+    in property <string> text;
+    spacing: 6 * Theme.u;
+    Text { text: root.text; color: Theme.dim; font-size: 13 * Theme.u; }
+    @children
+}
+
 component Control inherits Round {
     size: 48 * Theme.u;
     background: transparent;
@@ -304,6 +311,21 @@ export component App inherits Window {
     in property <color> profile-color;
     in property <[AddonRow]> addons;
     in property <bool> autoplay;
+    in property <[string]> connection-choices;
+    in property <int> connections;
+    in property <[string]> ahead-choices;
+    in property <int> ahead;
+    in property <bool> usenet-local;
+    in property <[AddonRow]> providers;
+    property <bool> edit-provider;
+    property <ProviderForm> form;
+    callback set-connections(int);
+    callback set-ahead(int);
+    callback set-usenet-local(bool);
+    callback open-provider(int) -> ProviderForm;
+    callback save-provider(ProviderForm) -> string;
+    callback remove-provider(int);
+    callback toggle-provider(int);
     in property <bool> torrents;
     in property <string> audio-lang;
     in property <string> sub-lang;
@@ -568,6 +590,7 @@ export component App inherits Window {
                     Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { category = 1; } }
                     Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { category = 2; } }
                     Category { icon: @image-url("img/home.svg"); text: "Home"; active: category == 3; clicked => { category = 3; } }
+                    Category { icon: @image-url("img/download.svg"); text: "Usenet"; active: category == 4; clicked => { category = 4; } }
                 }
                 Wordmark { x: 24 * Theme.u; y: parent.height - 78 * Theme.u; size: 34 * Theme.u; }
                 Note { x: 24 * Theme.u; y: parent.height - 36 * Theme.u; font-size: 12 * Theme.u; text: "Version " + version; }
@@ -581,7 +604,7 @@ export component App inherits Window {
                     padding: 34 * Theme.u;
                     spacing: 18 * Theme.u;
                     alignment: start;
-                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : "Home"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
+                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : category == 3 ? "Home" : "Usenet"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
                     if category == 0 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         if signed-in : Panel {
@@ -631,6 +654,27 @@ export component App inherits Window {
                     }
                     if category == 3 : Panel {
                         Setting { icon: @image-url("img/info.svg"); title: "Preview when you rest on a poster"; Mid { Toggle { on: Hover.enabled; toggled(v) => { root.set-hover(v); } } } }
+                    }
+                    if category == 4 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        Panel {
+                            Setting { icon: @image-url("img/link.svg"); title: "Max connections"; detail: "Limits the combined connections of your providers. Automatic uses each provider's own number."; Mid { Dropdown { options: connection-choices; current: connections; picked(i) => { root.set-connections(i); } } } }
+                            Setting { icon: @image-url("img/skip-next.svg"); title: "Read-ahead segments"; detail: "How much to fetch before it's needed. Applies to the next stream."; Mid { Dropdown { options: ahead-choices; current: ahead; picked(i) => { root.set-ahead(i); } } } }
+                            Setting { icon: @image-url("img/home.svg"); title: "Allow self-hosted servers"; detail: "Lets streams use servers on your own network."; last: true; Mid { Toggle { on: usenet-local; toggled(v) => { root.set-usenet-local(v); } } } }
+                        }
+                        Panel {
+                            Setting {
+                                icon: @image-url("img/add.svg"); title: "NNTP providers"; last: providers.length == 0;
+                                detail: "Used for Usenet streams that don't come with their own servers. Logins stay on this PC.";
+                                Mid { Btn { text: "Add provider"; primary: true; clicked => { form = root.open-provider(-1); edit-provider = true; } } }
+                            }
+                            for p[i] in providers : Setting {
+                                icon: @image-url("img/link.svg"); title: p.name; detail: p.detail; last: i == providers.length - 1;
+                                Mid { Btn { text: "Edit"; clicked => { form = root.open-provider(i); edit-provider = true; } } }
+                                Mid { Btn { text: "Remove"; clicked => { root.remove-provider(i); } } }
+                                Mid { Toggle { on: p.enabled; toggled => { root.toggle-provider(i); } } }
+                            }
+                        }
                     }
                     if category == 2 : VerticalLayout {
                         spacing: 18 * Theme.u;
@@ -1016,6 +1060,52 @@ export component App inherits Window {
                     spacing: 10 * Theme.u;
                     Btn { text: "Cancel"; clicked => { root.answer-delete(false); } }
                     Btn { text: "Delete"; primary: true; clicked => { root.answer-delete(true); } }
+                }
+            }
+        }
+    }
+
+    if edit-provider : TouchArea {
+        property <string> error;
+        Rectangle { background: #000000b0; }
+        Rectangle {
+            width: 560 * Theme.u;
+            height: fields.preferred-height;
+            border-radius: 28 * Theme.u;
+            background: #1b1b1b;
+            fields := VerticalLayout {
+                padding: 26 * Theme.u;
+                spacing: 14 * Theme.u;
+                Text { text: form.index < 0 ? "Add NNTP provider" : "Edit NNTP provider"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+                Labeled { text: "Name"; name := Field { text: form.name; placeholder: "Optional"; init => { self.grab(); } } }
+                HorizontalLayout {
+                    spacing: 12 * Theme.u;
+                    Labeled { text: "Server host"; host := Field { text: form.host; placeholder: "news.example.com"; } }
+                    Labeled { text: "Port"; width: 120 * Theme.u; port := Field { text: form.port; } }
+                }
+                HorizontalLayout {
+                    spacing: 12 * Theme.u;
+                    Labeled { text: "Username"; user := Field { text: form.user; } }
+                    Labeled { text: "Password"; word := Field { text: form.pass; password: true; } }
+                }
+                HorizontalLayout {
+                    spacing: 12 * Theme.u;
+                    Labeled { text: "Connections"; most := Field { text: form.connections; } }
+                    Labeled { text: "Priority"; rank := Field { text: form.priority; } }
+                    Labeled { text: "Use TLS"; width: 60 * Theme.u; Mid { height: 44 * Theme.u; Toggle { on: form.tls; toggled(v) => { form.tls = v; } } } }
+                }
+                if error != "" : Note { text: error; color: #ff7a9c; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10 * Theme.u;
+                    Btn { text: "Cancel"; clicked => { edit-provider = false; } }
+                    Btn {
+                        text: "Save"; primary: true;
+                        clicked => {
+                            error = root.save-provider({ index: form.index, name: name.text, host: host.text, port: port.text, user: user.text, pass: word.text, connections: most.text, priority: rank.text, tls: form.tls });
+                            if error == "" { edit-provider = false; }
+                        }
+                    }
                 }
             }
         }

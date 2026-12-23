@@ -1,4 +1,4 @@
-use crate::{AddonRow, App, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, StreamRow, Tag, folder, offline, playback};
+use crate::{AddonRow, App, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, StreamRow, Tag, folder, offline, playback};
 use anyhow::{Result, anyhow};
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
 use nuvio::collections::Collection;
@@ -8,8 +8,9 @@ use nuvio::import;
 use nuvio::store::{Change, Entry, Progress, State, secret, set_secret};
 use nuvio::stream::{Source, Stream, Subtitle};
 use nuvio::sync::{Account, Profile, Pulled, SignInNeeded, server};
+use nuvio::usenet::{self, Provider, Usenet};
 use serde::{Serialize, de::DeserializeOwned};
-use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, ToSharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -82,6 +83,10 @@ impl Target {
     }
 }
 
+fn login(id: &str) -> (String, String) {
+    secret(&format!("usenet.{id}")).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
 pub enum Slot {
     Feed(Which, String, usize),
     Grid(u64, usize),
@@ -127,6 +132,7 @@ pub struct Core {
     pub dir: PathBuf,
     pub player: Option<playback::Session>,
     pub engine: Arc<Mutex<Option<Arc<Engine>>>>,
+    pub usenet: Arc<tokio::sync::Mutex<Option<Usenet>>>,
     pub offline: offline::Offline,
     pub start_id: Arc<AtomicU64>,
     images: Images,
@@ -323,6 +329,7 @@ impl Core {
             dir,
             player: None,
             engine: Arc::default(),
+            usenet: Arc::default(),
             offline: Default::default(),
             start_id: Arc::default(),
             account: None,
@@ -417,6 +424,78 @@ impl Core {
         f(&mut self.state);
         self.save();
         self.show_settings();
+    }
+
+    pub fn provider_form(&self, index: i32) -> ProviderForm {
+        let saved = usize::try_from(index).ok().and_then(|i| self.state.usenet.providers.get(i));
+        let p = saved.cloned().unwrap_or_default();
+        let (user, pass) = saved.map(|p| login(&p.id)).unwrap_or_default();
+        ProviderForm {
+            index,
+            name: p.name.into(),
+            host: p.host.into(),
+            port: p.port.to_shared_string(),
+            user: user.into(),
+            pass: pass.into(),
+            connections: p.connections.to_shared_string(),
+            priority: p.priority.to_shared_string(),
+            tls: p.tls,
+        }
+    }
+
+    pub fn save_provider(&mut self, f: ProviderForm) -> SharedString {
+        let saved = usize::try_from(f.index).ok().filter(|i| *i < self.state.usenet.providers.len());
+        let old = saved.map(|i| self.state.usenet.providers[i].clone());
+        let (Ok(port), Ok(connections), Ok(priority)) = (f.port.trim().parse(), f.connections.trim().parse(), f.priority.trim().parse()) else {
+            return "Port, connections and priority need to be numbers.".into();
+        };
+        let p = Provider {
+            id: old.as_ref().map_or_else(|| now_ms().to_string(), |p| p.id.clone()),
+            name: f.name.trim().into(),
+            host: f.host.trim().into(),
+            port,
+            tls: f.tls,
+            connections,
+            priority,
+            enabled: old.is_none_or(|p| p.enabled),
+        };
+        if !p.valid() {
+            return "Check the host, port (1 to 65535) and connections (1 to 4096).".into();
+        }
+        let login = serde_json::json!([f.user.trim(), f.pass.as_str()]).to_string();
+        if let Err(e) = set_secret(&format!("usenet.{}", p.id), Some(&login)) {
+            return format!("Couldn't save the login: {e}").into();
+        }
+        self.change(|s| match saved {
+            Some(i) => s.usenet.providers[i] = p,
+            None => s.usenet.providers.push(p),
+        });
+        "".into()
+    }
+
+    pub fn remove_provider(&mut self, index: usize) {
+        if index < self.state.usenet.providers.len() {
+            let id = self.state.usenet.providers[index].id.clone();
+            let _ = set_secret(&format!("usenet.{id}"), None);
+            self.change(|s| drop(s.usenet.providers.remove(index)));
+        }
+    }
+
+    pub fn usenet_request(&self, stream: &Stream) -> Option<usenet::Request> {
+        let Source::Usenet { nzb, servers, file_idx, must_include } = stream.source.clone() else { return None };
+        let s = &self.state.usenet;
+        let mine = || s.providers.iter().filter(|p| p.enabled).map(|p| { let (user, pass) = login(&p.id); p.url(&user, &pass) }).collect();
+        Some(usenet::Request {
+            nzb,
+            servers: if servers.is_empty() { mine() } else { servers },
+            file_idx,
+            must_include,
+            episode: self.target.as_ref().and_then(|t| t.video.as_ref()).map(|v| (v.season, v.episode)),
+            headers: stream.headers.clone(),
+            read_ahead: s.read_ahead,
+            max_connections: s.max_connections,
+            local: s.local,
+        })
     }
 
     pub fn toast(&mut self, text: impl Into<SharedString>) {
@@ -1580,6 +1659,10 @@ impl Core {
         }
         match &stream.source {
             Source::Direct(_) => self.play(stream),
+            Source::Usenet { servers, .. } if servers.is_empty() && !self.state.usenet.providers.iter().any(|p| p.enabled) => {
+                self.toast("Add a Usenet provider in Settings to play this");
+            }
+            Source::Usenet { .. } => self.play(stream),
             Source::Torrent { .. } if self.state.allow_torrents => self.play(stream),
             Source::Torrent { .. } => {
                 self.waiting_torrent = Some(stream);
@@ -1591,7 +1674,6 @@ impl Core {
                 }
             }
             Source::External(_) => self.toast("This link opens another app and isn't supported"),
-            Source::Unsupported(why) => self.toast(why.as_str()),
         }
     }
 
@@ -1651,6 +1733,23 @@ impl Core {
         self.ui.set_profile_name(name.into());
         self.ui.set_profile_color(hex(mine.map_or("", |p| &p.color)));
         self.ui.set_profile(self.profiles.iter().position(|p| p.index == s.profile).unwrap_or(0) as i32);
+        let choices = |all: &[i64]| ModelRc::new(VecModel::from(all.iter().map(|n| if *n == 0 { "Automatic".into() } else { n.to_shared_string() }).collect::<Vec<_>>()));
+        let place = |all: &[i64], n: i64| all.iter().position(|x| *x == n).unwrap_or(0) as i32;
+        self.ui.set_connection_choices(choices(&usenet::CONNECTIONS));
+        self.ui.set_connections(place(&usenet::CONNECTIONS, s.usenet.max_connections));
+        self.ui.set_ahead_choices(choices(&usenet::READ_AHEAD));
+        self.ui.set_ahead(place(&usenet::READ_AHEAD, s.usenet.read_ahead));
+        self.ui.set_usenet_local(s.usenet.local);
+        let providers: Vec<AddonRow> = s
+            .usenet
+            .providers
+            .iter()
+            .map(|p| {
+                let (name, host) = if p.name.is_empty() { (&p.host, String::new()) } else { (&p.name, format!("{}   ", p.host)) };
+                AddonRow { name: name.into(), detail: format!("{host}{} connections   Priority {}", p.connections, p.priority).into(), enabled: p.enabled }
+            })
+            .collect();
+        self.ui.set_providers(ModelRc::new(VecModel::from(providers)));
         let addons: Vec<AddonRow> = s
             .addons
             .iter()

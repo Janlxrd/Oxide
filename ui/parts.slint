@@ -8,6 +8,7 @@ export struct StreamRow { index: int, group: string, name: string, detail: strin
 export struct DownloadRow { id: string, header: string, action: string, title: string, subtitle: string, note: string, failed: bool, active: bool, progress: float, button: string, wide: bool, image: image, ready: bool }
 export struct TrackRow { id: int, label: string, selected: bool }
 export struct AddonRow { name: string, detail: string, enabled: bool }
+export struct ProviderForm { index: int, name: string, host: string, port: string, user: string, pass: string, connections: string, priority: string, tls: bool }
 export struct Details { id: string, kind: string, title: string, facts: string, rating: string, description: string, genres: string, cast: string, saved: bool, action: string, loading: bool }
 export struct Hero { id: string, kind: string, title: string, facts: string, rating: string, description: string }
 export struct MenuItem { icon: string, label: string, danger: bool }

@@ -5,11 +5,13 @@ use nuvio::engine::Engine;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
 use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle, next_match};
+use nuvio::usenet::Usenet;
 use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 thread_local! {
     static MPV: RefCell<Option<Arc<Mpv>>> = const { RefCell::new(None) };
@@ -224,8 +226,32 @@ impl Core {
                     });
                 });
             }
+            Source::Usenet { .. } => {
+                let Some(request) = self.usenet_request(&stream) else { return };
+                let (slot, dir, current) = (self.usenet.clone(), self.dir.clone(), self.start_id.clone());
+                self.rt.spawn(async move {
+                    let open = async {
+                        let mut slot = slot.lock().await;
+                        if !slot.as_mut().is_some_and(Usenet::alive) {
+                            let exe = library("nuvio-usenet.exe").ok_or_else(|| anyhow!("nuvio-usenet.exe is missing"))?;
+                            *slot = Some(tokio::task::block_in_place(|| Usenet::open(&exe, &dir))?);
+                        }
+                        slot.as_ref().unwrap().start(&request).await
+                    };
+                    let left = async {
+                        while current.load(Ordering::SeqCst) == id {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                    };
+                    let got = tokio::select! { got = open => got, _ = left => return };
+                    post(move |c| match got {
+                        Ok(url) => c.load_media(id, url, vec![]),
+                        Err(e) => c.playback_failed(id, e.to_string()),
+                    });
+                });
+            }
             Source::Direct(url) => self.load_media(id, url, stream.headers),
-            _ => {}
+            Source::External(_) => {}
         }
     }
 
@@ -363,6 +389,8 @@ impl Core {
                 engine.stop();
             }
         });
+        let usenet = self.usenet.clone();
+        self.rt.spawn(async move { drop(usenet.lock().await.take()) });
         self.ui.set_full(false);
         self.ui.set_panel(0);
         self.ui.set_player_error("".into());

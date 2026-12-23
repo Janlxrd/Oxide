@@ -31,7 +31,9 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "{#Files}\Oxide.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Files}\nuvio-usenet.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Files}\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Files}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "{#Files}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

@@ -24,6 +24,7 @@ Oxide has fewer features, which is part of the difference.
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
 - A Sources panel in the player to switch streams while you watch
 - Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
+- Usenet streams from addons, with your own providers, a connection limit and read-ahead
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too
 - Right-click menus to add to your library, mark as watched, or start from the beginning
 - Import from the Nuvio app on the same PC
@@ -32,7 +33,8 @@ Oxide has fewer features, which is part of the difference.
 
 - Sync covers your library, watched marks and progress. Addon changes stay on your PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it sends anything, but it can't restore that backup for you yet.
 - Collections can only be viewed. Create and edit them in Nuvio. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
-- No Trakt, Simkl, Usenet, watch parties, or plugins.
+- No Trakt, Simkl, watch parties, or plugins.
+- Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
 - Torrents are off until you allow them.
 - Downloads run only while Oxide is open, and playlist streams (.m3u8, .mpd) can't be downloaded.
 
@@ -56,7 +58,7 @@ You need Rust and the Visual Studio C++ build tools.
 cargo build --release
 ```
 
-Then copy `libmpv-2.dll` and `nuvio_engine.dll` from a release next to `target/release/Oxide.exe`. For debug builds and `cargo test`, put them in a `runtime` folder in the project. The tests also need `ffmpeg` on your path.
+Then copy `libmpv-2.dll`, `nuvio_engine.dll` and `nuvio-usenet.exe` from a release next to `target/release/Oxide.exe`. For debug builds and `cargo test`, put them in a `runtime` folder in the project. The tests also need `ffmpeg` on your path.
 
 To build the installer, put the release files in `dist` and compile `installer.iss` with [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
@@ -64,6 +66,7 @@ To build the installer, put the release files in `dist` and compile `installer.i
 
 - [NuvioDesktop](https://github.com/NuvioMedia/NuvioDesktop) (GPL-3.0): the design, icons, and behavior Oxide is ported from, and the torrent engine
 - [mpv](https://github.com/mpv-player/mpv): video playback. Releases include libmpv v0.40.0-465-gf6c116491.
+- [nuvio-usenet-engine](https://github.com/NuvioMedia/nuvio-usenet-engine) (GPL-3.0): Usenet playback. Releases include its `usenet-desktop-7aa1cabcf859a259` build, with notices in `licenses/usenet`.
 - [Slint](https://github.com/slint-ui/slint): the interface toolkit
 
 Licensed under [GPL-3.0](LICENSE).

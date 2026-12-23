@@ -6,8 +6,8 @@ use serde_json::Value;
 pub enum Source {
     Direct(String),
     Torrent { hash: String, file_idx: Option<i64>, trackers: Vec<String> },
+    Usenet { nzb: String, servers: Vec<String>, file_idx: Option<i64>, must_include: Option<String> },
     External(String),
-    Unsupported(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,8 +48,8 @@ impl Stream {
             Source::External(format!("https://www.youtube.com/watch?v={id}"))
         } else if let Some(url) = text(v, "externalUrl") {
             Source::External(url)
-        } else if text(v, "nzbUrl").is_some() {
-            Source::Unsupported("Usenet streams aren't supported yet".into())
+        } else if let Some(nzb) = text(v, "nzbUrl") {
+            Source::Usenet { nzb, servers: texts(v, "servers"), file_idx: int(v, "fileIdx"), must_include: text(v, "fileMustInclude") }
         } else {
             return None;
         };
@@ -150,7 +150,7 @@ impl Stream {
         match self.source {
             Source::Torrent { .. } => out.push(tag("Torrent", GRAY)),
             Source::External(_) => out.push(tag("Opens in browser", GRAY)),
-            Source::Unsupported(_) => out.push(tag("Not supported yet", GRAY)),
+            Source::Usenet { .. } => out.push(tag("Usenet", GRAY)),
             Source::Direct(_) => {}
         }
         if let Some(size) = self.size.filter(|b| *b > 0) {
@@ -170,7 +170,7 @@ fn magnet(url: &str) -> Option<Source> {
 }
 
 pub fn next_match<'a>(streams: &'a [Stream], previous: &Stream) -> Option<&'a Stream> {
-    let playable = |s: &&Stream| matches!(s.source, Source::Direct(_) | Source::Torrent { .. });
+    let playable = |s: &&Stream| matches!(s.source, Source::Direct(_) | Source::Torrent { .. } | Source::Usenet { .. });
     streams
         .iter()
         .filter(playable)

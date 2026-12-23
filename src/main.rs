@@ -77,6 +77,21 @@ fn wire(ui: &App) {
     ui.on_set_hover(|v| with(|c| c.change(|s| s.no_hover = !v)));
     ui.global::<Hover>().on_load(|p| with(|c| c.hover_title(p)));
     ui.global::<Hover>().on_pick(|i| with(|c| c.pick_hover(i as usize)));
+    ui.on_set_connections(|i| with(|c| c.change(|s| s.usenet.max_connections = nuvio::usenet::CONNECTIONS[i as usize])));
+    ui.on_set_ahead(|i| with(|c| c.change(|s| s.usenet.read_ahead = nuvio::usenet::READ_AHEAD[i as usize])));
+    ui.on_set_usenet_local(|v| with(|c| c.change(|s| s.usenet.local = v)));
+    ui.on_open_provider(|i| {
+        let mut form = ProviderForm::default();
+        with(|c| form = c.provider_form(i));
+        form
+    });
+    ui.on_save_provider(|f| {
+        let mut error = slint::SharedString::default();
+        with(|c| error = c.save_provider(f));
+        error
+    });
+    ui.on_remove_provider(|i| with(|c| c.remove_provider(i as usize)));
+    ui.on_toggle_provider(|i| with(|c| c.change(|s| s.usenet.providers[i as usize].enabled ^= true)));
     ui.on_set_autoplay(|v| with(|c| c.change(|s| s.autoplay_next = v)));
     ui.on_set_torrents(|v| with(|c| c.change(|s| s.allow_torrents = v)));
     ui.on_answer_torrents(|v| with(|c| c.answer_torrents(v)));
