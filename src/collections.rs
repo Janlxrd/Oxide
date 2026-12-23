@@ -306,7 +306,7 @@ impl Tmdb {
     }
 }
 
-fn meta(x: &Value, tv: bool) -> Option<Meta> {
+pub fn meta(x: &Value, tv: bool) -> Option<Meta> {
     let image = |key: &str, size: &str| text(x, key).map(|p| format!("https://image.tmdb.org/t/p/{size}{p}"));
     Some(Meta {
         id: format!("tmdb:{}", int(x, "id")?),
@@ -329,6 +329,15 @@ pub async fn tmdb(http: &reqwest::Client, base: &str, key: &str, path: &str, que
         404 => bail!("TMDB doesn't have this list"),
         n => bail!("TMDB answered with HTTP {n}"),
     }
+}
+
+pub async fn tmdb_id(http: &reqwest::Client, base: &str, key: &str, kind: &str, id: &str) -> Result<i64> {
+    if let Some(n) = id.strip_prefix("tmdb:") {
+        return Ok(n.parse()?);
+    }
+    let found = tmdb(http, base, key, &format!("find/{id}"), &[("external_source", "imdb_id".into())]).await?;
+    let list = list(&found, if kind == "series" { "tv_results" } else { "movie_results" });
+    list.first().and_then(|s| int(s, "id")).ok_or_else(|| anyhow!("TMDB doesn't have this title"))
 }
 
 pub async fn imdb_id(http: &reqwest::Client, base: &str, key: &str, kind: &str, id: &str) -> Result<String> {

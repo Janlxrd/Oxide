@@ -1,3 +1,4 @@
+use nuvio::about;
 use nuvio::addon::{Client, Manifest, Meta};
 use nuvio::store::{Change, Progress};
 use nuvio::sync::{Account, Profile, SignInNeeded};
@@ -329,4 +330,26 @@ async fn premiumize_and_wrong_keys() {
     assert_eq!(good.link(&episode_two()).await.unwrap(), "https://cdn/pm.mkv");
     let bad = nuvio::debrid::Debrid { key: "k2".into(), ..good };
     assert_eq!(bad.check_key().await.unwrap_err().to_string(), "Premiumize didn't accept your key");
+}
+
+#[tokio::test]
+async fn details_come_with_the_film_series_and_season_trailers() {
+    let (base, _) = serve(|line, _, _| {
+        let clip = |key: &str| json!({"results": [{"key": key, "site": "YouTube", "name": key, "type": "Trailer"}]});
+        let v = match line.split(' ').nth(1).unwrap_or(line).split('?').next().unwrap() {
+            "/find/tt1" => json!({"movie_results": [{"id": 7}], "tv_results": [{"id": 8}]}),
+            "/movie/7" => json!({"belongs_to_collection": {"id": 5, "name": "The Series"}, "videos": clip("aaaaaaaaaaa")}),
+            "/collection/5" => json!({"parts": [{"id": 2, "title": "B", "release_date": "2002-01-01"}, {"id": 1, "title": "A", "release_date": "2001-01-01"}]}),
+            "/tv/8" => json!({"number_of_seasons": 2, "videos": clip("aaaaaaaaaaa")}),
+            "/tv/8/season/2/videos" => clip("bbbbbbbbbbb"),
+            _ => return (404, "{}".into()),
+        };
+        (200, v.to_string())
+    })
+    .await;
+    let http = reqwest::Client::new();
+    let film = about::find(&http, &base, "k", "movie", "tt1").await.unwrap();
+    assert_eq!((film.series.as_str(), film.films.iter().map(|m| m.name.as_str()).collect::<Vec<_>>()), ("The Series", vec!["A", "B"]));
+    let show = about::find(&http, &base, "k", "series", "tt1").await.unwrap();
+    assert_eq!(show.trailers.iter().map(|t| (t.key.as_str(), t.season)).collect::<Vec<_>>(), [("bbbbbbbbbbb", Some(2)), ("aaaaaaaaaaa", None)]);
 }

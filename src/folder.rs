@@ -42,11 +42,11 @@ pub struct Opened {
     pub key: Option<String>,
 }
 
-struct Lists {
-    client: Client,
-    http: reqwest::Client,
-    key: Option<String>,
-    dir: PathBuf,
+pub struct Lists {
+    pub client: Client,
+    pub http: reqwest::Client,
+    pub key: Option<String>,
+    pub dir: PathBuf,
 }
 
 impl Lists {
@@ -76,7 +76,7 @@ impl Lists {
         }
     }
 
-    async fn with_imdb_ids(&self, metas: Vec<Meta>, base: &str, key: &str) -> Vec<Meta> {
+    pub async fn with_imdb_ids(&self, metas: Vec<Meta>, base: &str, key: &str) -> Vec<Meta> {
         futures_util::stream::iter(metas)
             .map(|mut m| async move {
                 let name = format!("imdb:{}:{}", m.kind, m.id);
@@ -215,7 +215,7 @@ impl Core {
     }
 
     fn load_tab(&mut self, i: usize) {
-        let lists = Lists { client: self.client.clone(), http: self.http.clone(), key: self.folder.key.clone(), dir: self.dir.clone() };
+        let lists = self.lists();
         let id = self.folder.id;
         let Some(tab) = self.folder.tabs.get_mut(i) else { return };
         let Some(at) = tab.next.filter(|_| !tab.busy) else { return };

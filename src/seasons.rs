@@ -1,5 +1,5 @@
 use crate::addon::Video;
-use crate::collections::tmdb;
+use crate::collections::{tmdb, tmdb_id};
 use crate::json::{int, list, text};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub type Posters = BTreeMap<i64, String>;
 
-const TVMAZE: &str = "https://api.tvmaze.com";
+pub const TVMAZE: &str = "https://api.tvmaze.com";
 
 pub fn from_addon(meta: &Value, videos: &[Video]) -> Posters {
     let Some(extras) = meta.get("app_extras") else { return Posters::new() };
@@ -57,23 +57,21 @@ pub async fn find(http: &reqwest::Client, base: &str, key: Option<&str>, id: &st
     if !id.starts_with("tt") {
         bail!("no season posters for this title");
     }
-    let show = get(http, &format!("{TVMAZE}/lookup/shows?imdb={id}")).await?;
-    let number = int(&show, "id").ok_or_else(|| anyhow!("TVmaze doesn't have this show"))?;
+    let number = tvmaze_id(http, id).await?;
     Ok(from_tvmaze(&get(http, &format!("{TVMAZE}/shows/{number}/seasons")).await?))
 }
 
 async fn ask_tmdb(http: &reqwest::Client, base: &str, key: &str, id: &str) -> Result<Posters> {
-    let number = match id.strip_prefix("tmdb:") {
-        Some(n) => n.parse()?,
-        None => {
-            let found = tmdb(http, base, key, &format!("find/{id}"), &[("external_source", "imdb_id".into())]).await?;
-            list(&found, "tv_results").first().and_then(|s| int(s, "id")).ok_or_else(|| anyhow!("TMDB doesn't have this show"))?
-        }
-    };
+    let number = tmdb_id(http, base, key, "series", id).await?;
     Ok(from_tmdb(&tmdb(http, base, key, &format!("tv/{number}"), &[]).await?))
 }
 
-async fn get(http: &reqwest::Client, url: &str) -> Result<Value> {
+pub async fn tvmaze_id(http: &reqwest::Client, imdb: &str) -> Result<i64> {
+    let show = get(http, &format!("{TVMAZE}/lookup/shows?imdb={imdb}")).await?;
+    int(&show, "id").ok_or_else(|| anyhow!("TVmaze doesn't have this show"))
+}
+
+pub async fn get(http: &reqwest::Client, url: &str) -> Result<Value> {
     Ok(http.get(url).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.json().await?)
 }
 

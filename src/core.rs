@@ -1,7 +1,9 @@
+use crate::details::Stop;
 use crate::sources::Picking;
-use crate::{AddonRow, App, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
+use crate::{AddonRow, App, CastRow, TrailerRow, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
 use anyhow::{Result, anyhow};
 use crate::editor::Draft;
+use nuvio::about::About;
 use nuvio::addon::{Catalog, Client, Manifest, Meta, Video};
 use nuvio::collections::{self, Collection};
 use nuvio::downloads::size;
@@ -56,10 +58,12 @@ pub enum Which {
     Search,
     Library,
     Shelf,
+    About,
+    Person,
 }
 
 pub struct Line {
-    key: String,
+    pub key: String,
     source: Option<(Manifest, Catalog)>,
     metas: Vec<Meta>,
     pub items: Rc<VecModel<Poster>>,
@@ -108,6 +112,9 @@ pub enum Slot {
     HoverLogo(u64),
     NextUp(u64),
     PlayerEpisode(u64, usize),
+    Cast(u64, usize),
+    Trailer(u64, usize),
+    Person(u64),
 }
 
 #[derive(Clone)]
@@ -157,9 +164,17 @@ pub struct Core {
     profiles: Vec<Profile>,
     home: Feed,
     results: Feed,
-    history: Vec<Page>,
+    history: Vec<Stop>,
     generation: u64,
-    detail_gen: u64,
+    pub detail_gen: u64,
+    pub about: About,
+    pub shown_about: (u64, About),
+    pub about_rows: Feed,
+    pub person: Option<(i64, String)>,
+    pub person_gen: u64,
+    pub person_rows: Feed,
+    pub cast: Rc<VecModel<CastRow>>,
+    pub trailers: Rc<VecModel<TrailerRow>>,
     pub grid_gen: u64,
     hero_gen: u64,
     search_gen: u64,
@@ -175,7 +190,7 @@ pub struct Core {
     heroes: Vec<Meta>,
     discover: Vec<(String, Vec<(Manifest, Catalog)>)>,
     metas: HashMap<String, Rc<Meta>>,
-    detail: Option<Meta>,
+    pub detail: Option<Meta>,
     seasons: Vec<i64>,
     season_posters: Posters,
     season_rows: Rc<VecModel<Season>>,
@@ -216,7 +231,7 @@ fn day_number(date: &str) -> Option<i64> {
     Some(era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468)
 }
 
-fn pretty_date(date: &str) -> Option<String> {
+pub fn pretty_date(date: &str) -> Option<String> {
     let mut parts = date.get(..10)?.split('-');
     let (y, m, d) = (parts.next()?, parts.next()?.parse::<usize>().ok()?, parts.next()?.parse::<u8>().ok()?);
     let month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].get(m.checked_sub(1)?)?;
@@ -396,6 +411,14 @@ impl Core {
             history: vec![],
             generation: 0,
             detail_gen: 0,
+            about: About::default(),
+            shown_about: Default::default(),
+            about_rows: feed(),
+            person: None,
+            person_gen: 0,
+            person_rows: feed(),
+            cast: Rc::new(VecModel::default()),
+            trailers: Rc::new(VecModel::default()),
             grid_gen: 0,
             hero_gen: 0,
             search_gen: 0,
@@ -441,6 +464,10 @@ impl Core {
         core.ui.set_results(ModelRc::from(core.results.rows.clone()));
         core.ui.set_shelf(ModelRc::from(core.shelf.rows.clone()));
         core.ui.set_grid(ModelRc::from(core.grid.clone()));
+        core.ui.set_cast(ModelRc::from(core.cast.clone()));
+        core.ui.set_trailers(ModelRc::from(core.trailers.clone()));
+        core.ui.set_about_rows(ModelRc::from(core.about_rows.rows.clone()));
+        core.ui.set_person_rows(ModelRc::from(core.person_rows.rows.clone()));
         core.ui.set_library(ModelRc::from(core.library.rows.clone()));
         core.ui.set_episodes(ModelRc::from(core.episodes.clone()));
         core.ui.set_player_episodes(ModelRc::from(core.player_episodes.clone()));
@@ -637,9 +664,8 @@ impl Core {
     }
 
     pub fn go(&mut self, page: Page) {
-        let from = self.ui.get_page();
-        if from != page {
-            self.history.push(from);
+        if self.ui.get_page() != page {
+            self.history.push(self.here());
         }
         self.ui.set_page(page);
     }
@@ -664,7 +690,21 @@ impl Core {
         if from == Page::Player {
             self.stop_playback();
         }
-        let to = self.history.pop().unwrap_or(self.ui.get_section());
+        let to = match self.history.pop().unwrap_or(Stop::Page(self.ui.get_section())) {
+            Stop::Page(page) => page,
+            Stop::Title(kind, id, title) => {
+                if self.detail.as_ref().is_none_or(|m| m.id != id) {
+                    return self.show_title(&kind, &id, &title);
+                }
+                Page::Details
+            }
+            Stop::Person(id, name) => {
+                if self.person.as_ref().is_none_or(|p| p.0 != id) {
+                    self.show_person(id, &name);
+                }
+                Page::Person
+            }
+        };
         self.ui.set_page(to);
         if from == Page::Player && to == Page::Streams {
             match self.target.clone() {
@@ -686,12 +726,14 @@ impl Core {
         }
     }
 
-    fn feed(&mut self, which: Which) -> &mut Feed {
+    pub fn feed(&mut self, which: Which) -> &mut Feed {
         match which {
             Which::Home => &mut self.home,
             Which::Search => &mut self.results,
             Which::Library => &mut self.library,
             Which::Shelf => &mut self.shelf,
+            Which::About => &mut self.about_rows,
+            Which::Person => &mut self.person_rows,
         }
     }
 
@@ -738,6 +780,26 @@ impl Core {
                     row.ready = true;
                     self.player_episodes.set_row_data(i, row);
                 }
+            }
+            Slot::Cast(id, i) if id == self.detail_gen => {
+                if let Some(mut row) = self.cast.row_data(i) {
+                    row.image = picture(p);
+                    row.ready = true;
+                    self.cast.set_row_data(i, row);
+                }
+            }
+            Slot::Trailer(id, i) if id == self.detail_gen => {
+                if let Some(mut row) = self.trailers.row_data(i) {
+                    row.image = picture(p);
+                    row.ready = true;
+                    self.trailers.set_row_data(i, row);
+                }
+            }
+            Slot::Person(id) if id == self.person_gen => {
+                let mut view = self.ui.get_person();
+                view.image = picture(p);
+                view.ready = true;
+                self.ui.set_person(view);
             }
             Slot::NextUp(id) if id == self.start_id.load(SeqCst) => {
                 let mut next = self.ui.get_next_up();
@@ -1293,6 +1355,15 @@ impl Core {
         if kind == FOLDER {
             return self.open_collection(id);
         }
+        let from = self.here();
+        if matches!(&from, Stop::Title(_, shown, _) if shown == id) {
+            return;
+        }
+        self.history.push(from);
+        self.show_title(kind, id, title);
+    }
+
+    fn show_title(&mut self, kind: &str, id: &str, title: &str) {
         self.detail_gen = self.next_gen();
         let generation = self.detail_gen;
         self.ui.set_has_backdrop(false);
@@ -1301,11 +1372,13 @@ impl Core {
         let cached: Option<Meta> = read_cache(&self.dir, &format!("meta:{kind}:{id}"));
         let ready = cached.is_some();
         self.detail = Some(cached.unwrap_or_else(|| {
-            let known = self.home.lines.iter().chain(&self.results.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library).find(|m| m.id == id);
+            let known = self.home.lines.iter().chain(&self.results.lines).chain(&self.about_rows.lines).chain(&self.person_rows.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library).find(|m| m.id == id);
             known.cloned().unwrap_or_else(|| Meta { id: id.into(), kind: kind.into(), name: title.into(), ..Default::default() })
         }));
         self.season_posters = read_cache(&self.dir, &format!("seasons:{id}")).unwrap_or_default();
-        self.go(Page::Details);
+        self.ui.set_page(Page::Details);
+        self.ui.set_details_top(generation as i32);
+        self.load_about();
         self.prepare_details(true, ready);
         let (http, key) = (self.http.clone(), self.folder.key.clone());
         let (client, manifests, dir) = (self.client.clone(), self.state.manifests(), self.dir.clone());
@@ -1356,6 +1429,7 @@ impl Core {
         self.image(meta.background.as_ref().or(meta.poster.as_ref()), SCREEN, Slot::Backdrop(self.detail_gen));
         self.image(meta.logo.as_ref(), (1000, 300), Slot::Logo(self.detail_gen));
         self.show_details();
+        self.show_about();
         if !loaded {
             let mut d = self.ui.get_details();
             d.loading = true;
@@ -1402,7 +1476,6 @@ impl Core {
             rating: meta.rating.clone().unwrap_or_default().into(),
             description: meta.description.clone().unwrap_or_default().into(),
             genres: meta.genres.join(" • ").into(),
-            cast: meta.cast.iter().take(12).cloned().collect::<Vec<_>>().join(", ").into(),
             saved: self.state.library.iter().any(|m| m.id == meta.id),
             action: action.into(),
             loading: false,
@@ -1487,7 +1560,7 @@ impl Core {
         } else {
             self.state.library_removed.remove(&meta.id);
             self.state.library_added.insert(meta.id.clone());
-            let meta = Meta { videos: vec![], ..meta };
+            let meta = Meta { videos: vec![], about: About::default(), ..meta };
             self.state.queue(Change::Save { meta: meta.clone(), at: now_ms() });
             self.state.library.insert(0, meta);
         }
@@ -1517,7 +1590,7 @@ impl Core {
     }
 
     fn shown_meta(&self, p: &Poster) -> Option<Meta> {
-        let known = self.home.lines.iter().chain(&self.results.lines).chain(&self.library.lines).chain(&self.shelf.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library);
+        let known = self.home.lines.iter().chain(&self.results.lines).chain(&self.library.lines).chain(&self.shelf.lines).chain(&self.about_rows.lines).chain(&self.person_rows.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library);
         known.into_iter().find(|m| m.id == p.id.as_str() && m.kind == p.kind.as_str()).cloned()
     }
 
@@ -1698,7 +1771,7 @@ impl Core {
     }
 
     fn refresh_marks(&mut self) {
-        let lines = self.home.lines.iter().chain(&self.results.lines).chain(&self.library.lines).filter(|l| l.key != CONTINUE);
+        let lines = self.home.lines.iter().chain(&self.results.lines).chain(&self.library.lines).chain(&self.about_rows.lines).chain(&self.person_rows.lines).filter(|l| l.key != CONTINUE);
         for model in lines.map(|l| &l.items).chain([&self.grid]) {
             for i in 0..model.row_count() {
                 if let Some(mut row) = model.row_data(i) {
@@ -1819,11 +1892,7 @@ impl Core {
                 self.waiting_torrent = Some(stream);
                 self.ui.set_ask_torrents(true);
             }
-            Source::External(url) if url.starts_with("https://") || url.starts_with("http://") => {
-                if std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn().is_err() {
-                    self.toast("Couldn't open your browser");
-                }
-            }
+            Source::External(url) if url.starts_with("https://") || url.starts_with("http://") => self.open_link(url),
             Source::External(_) => self.toast("This link opens another app and isn't supported"),
         }
     }

@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, Hero, Page, Menu, MenuItem, Hover }
+export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, Hero, Page, Menu, MenuItem, Hover }
 
 component Big inherits Text {
     color: Theme.text;
@@ -72,6 +72,66 @@ component EpisodeCard inherits Rectangle {
             }
         }
     }
+}
+
+component Rail inherits TouchArea {
+    in property <length> long;
+    in property <length> middle: self.height / 2;
+    property <length> least: min(0px, row.width - row.content-width);
+    row := Flickable {
+        content-width: max(self.width, long);
+        @children
+    }
+    if root.has-hover && row.content-x < -1px : Round { x: 10 * Theme.u; y: middle - self.height / 2; background: #1a1a1af0; icon: @image-url("img/left.svg"); clicked => { row.scroll-to({ x: max(0px, -row.content-x - row.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
+    if root.has-hover && row.content-x > least + 1px : Round { x: parent.width - 58 * Theme.u; y: middle - self.height / 2; background: #1a1a1af0; icon: @image-url("img/right.svg"); clicked => { row.scroll-to({ x: min(-least, -row.content-x + row.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
+}
+
+component Heading inherits HorizontalLayout {
+    in property <string> text;
+    Text { text: root.text; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; }
+}
+
+component Portrait inherits Rectangle {
+    in property <image> image;
+    in property <bool> ready;
+    in property <string> initials;
+    height: self.width;
+    border-radius: self.width / 2;
+    clip: true;
+    background: Theme.card;
+    if !ready : Text { text: initials; color: Theme.dim; font-size: root.width * 0.28; font-weight: 700; }
+    if ready : Image { width: 100%; height: 100%; source: root.image; image-fit: cover; vertical-alignment: top; }
+}
+
+component CastCard inherits Rectangle {
+    in property <CastRow> data;
+    callback clicked;
+    width: 122 * Theme.u;
+    height: 156 * Theme.u;
+    Portrait { x: 11 * Theme.u; y: 0; width: 100 * Theme.u; image: data.image; ready: data.ready; initials: data.initials; }
+    Text { y: 108 * Theme.u; x: 0; width: 100%; text: data.name; color: a.has-hover ? #ffffff : Theme.text; font-size: 15 * Theme.u; font-weight: 600; horizontal-alignment: center; overflow: elide; }
+    Text { y: 130 * Theme.u; x: 0; width: 100%; text: data.role; color: Theme.dim; font-size: 13 * Theme.u; horizontal-alignment: center; overflow: elide; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component TrailerCard inherits Rectangle {
+    in property <TrailerRow> data;
+    callback clicked;
+    width: 280 * Theme.u;
+    height: 208 * Theme.u;
+    Rectangle {
+        y: 0;
+        height: 157.5 * Theme.u;
+        border-radius: 12 * Theme.u;
+        clip: true;
+        background: Theme.raised;
+        if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        Rectangle { background: a.has-hover ? #00000026 : #00000059; animate background { duration: 150ms; } }
+        Icon { source: @image-url("img/play.svg"); size: 34 * Theme.u; colorize: Theme.text; }
+    }
+    Text { y: 164 * Theme.u; x: 0; width: 100%; text: data.title; color: Theme.text; font-size: 15 * Theme.u; overflow: elide; }
+    Text { y: 187 * Theme.u; x: 0; width: 100%; text: data.note; color: Theme.dim; font-size: 12 * Theme.u; font-weight: 600; overflow: elide; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component Category inherits Rectangle {
@@ -397,6 +457,15 @@ export component App inherits Window {
     in property <[FeedRow]> library;
     in property <int> library-sort;
     in property <Details> details;
+    in property <int> details-top;
+    in property <[CastRow]> cast;
+    in property <[TrailerRow]> trailers;
+    in property <[FactRow]> facts-table;
+    in property <[FeedRow]> about-rows;
+    in property <[FeedRow]> person-rows;
+    in-out property <PersonView> person;
+    callback open-cast(int);
+    callback open-trailer(int);
     in property <image> backdrop;
     in property <bool> has-backdrop;
     in property <image> logo;
@@ -1109,6 +1178,8 @@ export component App inherits Window {
         Rectangle { background: Theme.bg; opacity: clamp(-page-scroll.content-y / (root.height * 0.7), 0, 0.8); }
         page-scroll := ScrollView {
             property <length> pad: 48 * Theme.u;
+            property <int> shown: details-top;
+            changed shown => { self.content-y = 0; }
             property <length> top: details.kind == "series" || episodes.length > 0 ? min(root.height * 0.8, 700 * Theme.u) : root.height - 100 * Theme.u;
             vertical-scrollbar-policy: always-off;
             content-width: self.visible-width;
@@ -1203,12 +1274,68 @@ export component App inherits Window {
                     if hover.has-hover && eps.content-x < -1px : Round { x: 10 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/left.svg"); clicked => { eps.scroll-to({ x: max(0px, -eps.content-x - eps.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
                     if hover.has-hover && eps.content-x > least + 1px : Round { x: parent.width - 58 * Theme.u; y: (parent.height - self.height) / 2; background: #1a1a1af0; icon: @image-url("img/right.svg"); clicked => { eps.scroll-to({ x: min(-least, -eps.content-x + eps.width * 0.8), y: 0px }, ScrollBehavior.smooth); } }
                 }
-                if details.cast != "" : HorizontalLayout { padding-left: pad; Text { text: "Cast"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; } }
-                if details.cast != "" : HorizontalLayout { padding-left: pad; padding-right: pad; Text { text: details.cast; color: #c9ccd0; font-size: 15 * Theme.u; wrap: word-wrap; } }
+                if cast.length > 0 : Heading { padding-left: pad; text: "Cast"; }
+                if cast.length > 0 : Rail {
+                    height: 156 * Theme.u;
+                    middle: 50 * Theme.u;
+                    long: cast.length * 132 * Theme.u + 2 * pad;
+                    for c[i] in cast : CastCard { x: pad + i * 132 * Theme.u - 11 * Theme.u; y: 0; data: c; clicked => { root.open-cast(i); } }
+                }
+                if trailers.length > 0 : Heading { padding-left: pad; text: "Trailers on YouTube"; }
+                if trailers.length > 0 : Rail {
+                    height: 208 * Theme.u;
+                    middle: 79 * Theme.u;
+                    long: trailers.length * 296 * Theme.u - 16 * Theme.u + 2 * pad;
+                    for t[i] in trailers : TrailerCard { x: pad + i * 296 * Theme.u; y: 0; data: t; clicked => { root.open-trailer(i); } }
+                }
+                if facts-table.length > 0 : Heading { padding-left: pad; text: "Details"; }
+                if facts-table.length > 0 : VerticalLayout {
+                    padding-left: pad;
+                    padding-right: pad;
+                    spacing: 8 * Theme.u;
+                    for f in facts-table : HorizontalLayout {
+                        Text { width: 130 * Theme.u; text: f.label; color: Theme.dim; font-size: 15 * Theme.u; }
+                        Text { text: f.text; color: Theme.text; font-size: 15 * Theme.u; wrap: word-wrap; }
+                    }
+                }
+                for r in about-rows : FeedLine { pad: pad; feed: r; title-size: 28 * Theme.u; title-weight: 700; open(p) => { root.open(p); } }
+                if !tmdb-saved && !details.loading : HorizontalLayout { padding-left: pad; Note { text: "Add a TMDB key in Settings, under Addons, for cast pages and similar titles."; } }
             }
         }
         Round { x: 32 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); background: #2a2526d1; clicked => { root.back(); } }
         Round { x: parent.width - 80 * Theme.u; y: 30 * Theme.u; background: #2a2526d1; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); clicked => { full = !full; } }
+    }
+
+    if page == Page.person : ScrollView {
+        property <length> pad: 48 * Theme.u;
+        property <string> shown: person.name;
+        changed shown => { self.content-y = 0; }
+        vertical-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, all.preferred-height + 40 * Theme.u);
+        all := VerticalLayout {
+            y: 0;
+            width: parent.visible-width;
+            padding-top: 100 * Theme.u;
+            spacing: 24 * Theme.u;
+            alignment: start;
+            HorizontalLayout {
+                padding-left: pad;
+                padding-right: pad;
+                spacing: 32 * Theme.u;
+                VerticalLayout { alignment: start; Portrait { width: 200 * Theme.u; image: person.image; ready: person.ready; initials: person.initials; } }
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 10 * Theme.u;
+                    Text { text: person.name; color: Theme.text; font-size: 42 * Theme.u; font-weight: 700; wrap: word-wrap; }
+                    if person.facts != "" : Text { text: person.facts; color: #b9bec3; font-size: 15 * Theme.u; font-weight: 600; wrap: word-wrap; }
+                    if person.text != "" : Text { max-width: 900 * Theme.u; text: person.text; color: Theme.text; font-size: 16 * Theme.u; line-height-factor: 1.2; wrap: word-wrap; overflow: elide; height: min(self.preferred-height, 210 * Theme.u); }
+                    if person.loading : Note { text: "Loading"; }
+                }
+            }
+            for r in person-rows : FeedLine { pad: pad; feed: r; title-size: 28 * Theme.u; title-weight: 700; open(p) => { root.open(p); } }
+        }
+        Round { x: 32 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); background: #2a2526d1; clicked => { root.back(); } }
     }
 
     if page == Page.streams : Rectangle {

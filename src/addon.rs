@@ -1,3 +1,4 @@
+use crate::about::{self, About};
 use crate::json::{flag, int, list, text, texts};
 use crate::seasons::{Posters, from_addon};
 use crate::stream::{Stream, Subtitle};
@@ -62,10 +63,11 @@ pub struct Meta {
     pub rating: Option<String>,
     pub runtime: Option<String>,
     pub genres: Vec<String>,
-    pub cast: Vec<String>,
     pub videos: Vec<Video>,
     #[serde(default)]
     pub season_posters: Posters,
+    #[serde(default, skip_serializing_if = "About::is_empty")]
+    pub about: About,
 }
 
 pub fn normalize_url(input: &str) -> String {
@@ -215,8 +217,8 @@ impl Meta {
             rating: text(v, "imdbRating"),
             runtime: text(v, "runtime"),
             genres,
-            cast: texts(v, "cast"),
             season_posters: from_addon(v, &videos),
+            about: about::from_addon(v),
             videos,
         })
     }

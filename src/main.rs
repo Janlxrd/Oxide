@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 mod core;
+mod details;
 mod editor;
 mod folder;
 mod offline;
@@ -53,6 +54,8 @@ fn wire(ui: &App) {
     ui.on_open_shelf(|i| with(|c| c.open_shelf(i as usize)));
     ui.on_set_tmdb_key(|k| with(|c| c.set_tmdb_key(&k)));
     ui.on_search(|q| with(|c| c.search(q.trim())));
+    ui.on_open_cast(|i| with(|c| c.open_cast(i as usize)));
+    ui.on_open_trailer(|i| with(|c| c.open_trailer(i as usize)));
     ui.on_play_details(|| with(Core::play_details));
     ui.on_toggle_library(|| with(Core::toggle_library));
     ui.on_toggle_season_view(|| with(|c| c.toggle_season_view()));
