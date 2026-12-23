@@ -23,6 +23,7 @@ UninstallDisplayIcon={app}\Oxide.exe
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
+CloseApplications=force
 OutputDir=target\installer
 OutputBaseFilename=Oxide-Setup
 
@@ -39,6 +40,12 @@ Source: "{#Files}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\Oxide"; Filename: "{app}\Oxide.exe"
 Name: "{autodesktop}\Oxide"; Filename: "{app}\Oxide.exe"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Oxide"; Flags: uninsdeletevalue dontcreatekey
+
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM Oxide.exe"; Flags: runhidden; RunOnceId: "CloseOxide"
 
 [Run]
 Filename: "{app}\Oxide.exe"; Description: "{cm:LaunchProgram,Oxide}"; Flags: nowait postinstall skipifsilent

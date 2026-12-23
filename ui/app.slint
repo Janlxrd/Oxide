@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { SettingHit, ThemeColor, Find, Wordmark, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, Hero, Page, Menu, MenuItem, Hover, Theme }
+export { SettingHit, ThemeColor, Find, Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, Hero, Page, Menu, MenuItem, Hover, Theme }
 
 component Big inherits Text {
     color: Theme.text;
@@ -34,7 +34,7 @@ component EpisodeCard inherits Rectangle {
         height: self.width;
         border-radius: self.width / 2;
         background: Theme.accent;
-        Icon { source: @image-url("img/check.svg"); size: 15 * Theme.u; }
+        Icon { source: @image-url("img/check.svg"); size: 15 * Theme.u; colorize: Theme.on; }
     }
     VerticalLayout {
         x: 16 * Theme.u;
@@ -203,7 +203,7 @@ component EpisodeItem inherits Rectangle {
             height: self.width;
             border-radius: self.width / 2;
             background: Theme.accent;
-            Icon { source: @image-url("img/check.svg"); size: 13 * Theme.u; }
+            Icon { source: @image-url("img/check.svg"); size: 13 * Theme.u; colorize: Theme.on; }
         }
     }
     VerticalLayout {
@@ -234,8 +234,8 @@ component SkipButton inherits Rectangle {
         padding-left: 18 * Theme.u;
         padding-right: 18 * Theme.u;
         spacing: 8 * Theme.u;
-        VerticalLayout { alignment: center; Icon { source: @image-url("img/skip-next.svg"); size: 20 * Theme.u; } }
-        Text { text: root.text; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
+        VerticalLayout { alignment: center; Icon { source: @image-url("img/skip-next.svg"); size: 20 * Theme.u; colorize: controls ? Theme.text : Theme.on; } }
+        Text { text: root.text; color: controls ? Theme.text : Theme.on; font-size: 14.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
     }
     if !controls : Rectangle { y: parent.height - self.height; height: 3 * Theme.u; background: #ffffff26; Rectangle { x: 0; width: parent.width * min(1, elapsed); background: #1e1e1ed9; } }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -263,7 +263,7 @@ component DayBox inherits Rectangle {
         height: self.width;
         border-radius: self.width / 2;
         background: data.today ? Theme.accent : transparent;
-        Text { text: data.label; color: data.inside ? Theme.text : #5d6165; font-size: 13 * Theme.u; font-weight: 700; }
+        Text { text: data.label; color: data.today ? Theme.on : data.inside ? Theme.text : #5d6165; font-size: 13 * Theme.u; font-weight: 700; }
     }
     VerticalLayout {
         x: 9 * Theme.u;
@@ -388,6 +388,12 @@ component Setting inherits Rectangle {
     in property <string> title;
     in property <string> detail;
     in property <bool> last;
+    if Find.target != "" && Find.target == title : Rectangle {
+        property <bool> placed;
+        background: Theme.accent.with-alpha(0.14);
+        Timer { interval: 60ms; running: !placed; triggered => { placed = true; Find.at = root.absolute-position.y; } }
+        Timer { interval: 2.5s; triggered => { Find.target = ""; } }
+    }
     HorizontalLayout {
         padding: 16 * Theme.u;
         padding-left: 20 * Theme.u;
@@ -418,6 +424,49 @@ component Setting inherits Rectangle {
     if !last : Rectangle { x: 20 * Theme.u; y: parent.height - 1px; width: parent.width - 40 * Theme.u; height: 1px; background: #ffffff12; }
 }
 
+component Swatch inherits Rectangle {
+    in property <brush> fill;
+    in property <bool> active;
+    callback clicked;
+    width: 34 * Theme.u;
+    height: self.width;
+    border-radius: self.width / 2;
+    border-width: active ? 2 * Theme.u : 0px;
+    border-color: Theme.text;
+    Rectangle { width: 24 * Theme.u; height: self.width; border-radius: self.width / 2; background: fill; }
+    TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Spectrum inherits Rectangle {
+    in property <color> value;
+    callback picked(color, bool);
+    height: 170 * Theme.u;
+    border-radius: 12 * Theme.u;
+    clip: true;
+    background: @linear-gradient(90deg, #f00 0%, #ff0 16.67%, #0f0 33.33%, #0ff 50%, #00f 66.67%, #f0f 83.33%, #f00 100%);
+    Rectangle { background: @linear-gradient(180deg, #fff 0%, #ffffff00 50%, #00000000 50%, #000000cc 100%); }
+    Rectangle {
+        x: parent.width * clamp(value.to-hsv().hue / 360, 0, 1) - self.width / 2;
+        y: parent.height * clamp(value.to-hsv().saturation < 0.99 ? value.to-hsv().saturation / 2 : 0.5 + (1 - value.to-hsv().value) / 1.6, 0, 1) - self.height / 2;
+        width: 18 * Theme.u;
+        height: self.width;
+        border-radius: self.width / 2;
+        border-width: 2 * Theme.u;
+        border-color: white;
+        background: value;
+        drop-shadow-blur: 4px;
+        drop-shadow-color: #000000a0;
+    }
+    a := TouchArea {
+        property <float> px: clamp(self.mouse-x / self.width, 0, 0.999);
+        property <float> py: clamp(self.mouse-y / self.height, 0, 1);
+        pure function here() -> color { py < 0.5 ? hsv(px * 360, py * 2, 1) : hsv(px * 360, 1, 1 - (py - 0.5) * 1.6) }
+        mouse-cursor: crosshair;
+        moved => { root.picked(self.here(), false); }
+        clicked => { root.picked(self.here(), true); }
+    }
+}
+
 component Mid inherits VerticalLayout {
     alignment: center;
 }
@@ -442,7 +491,7 @@ component Track inherits Rectangle {
     height: 42 * Theme.u;
     border-radius: 12 * Theme.u;
     background: active ? Theme.accent : a.has-hover ? #ffffff14 : transparent;
-    Text { x: 12 * Theme.u; width: parent.width - 24 * Theme.u; text: root.text; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: active ? 700 : 400; overflow: elide; }
+    Text { x: 12 * Theme.u; width: parent.width - 24 * Theme.u; text: root.text; color: active ? Theme.on : Theme.text; font-size: 14.5 * Theme.u; font-weight: active ? 700 : 400; overflow: elide; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -641,6 +690,20 @@ export component App inherits Window {
     in property <string> delete-title;
     in property <string> delete-note;
     in-out property <int> category;
+    in-out property <string> settings-query;
+    in property <[SettingHit]> setting-hits;
+    property <int> shown-category: settings-query != "" ? -1 : category;
+    in property <[ThemeColor]> themes;
+    in property <int> theme-picked;
+    in property <string> theme-code;
+    in property <bool> pure-black;
+    in property <bool> to-tray;
+    in property <bool> with-windows;
+    callback find-setting(string);
+    callback pick-theme(int);
+    callback pick-color(color, bool);
+    callback type-color(string);
+    callback set-general(string, bool);
 
     in property <string> player-title;
     in property <string> player-episode;
@@ -999,24 +1062,35 @@ export component App inherits Window {
                 background: #161616;
                 Big { x: 24 * Theme.u; y: 34 * Theme.u; text: "Settings"; }
                 Rectangle { x: 24 * Theme.u; y: 92 * Theme.u; width: parent.width - 48 * Theme.u; height: 1px; background: #ffffff14; }
+                Field {
+                    x: 20 * Theme.u;
+                    y: 110 * Theme.u;
+                    width: parent.width - 40 * Theme.u;
+                    placeholder: "Search settings";
+                    text <=> settings-query;
+                    edited(t) => { root.find-setting(t); }
+                }
                 VerticalLayout {
                     x: 14 * Theme.u;
-                    y: 108 * Theme.u;
+                    y: 170 * Theme.u;
                     width: parent.width - 28 * Theme.u;
                     spacing: 6 * Theme.u;
                     alignment: start;
-                    Category { icon: @image-url("img/person.svg"); text: "Account"; active: category == 0; clicked => { category = 0; } }
-                    Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { category = 1; } }
-                    Category { icon: @image-url("img/source.svg"); text: "Streams"; active: category == 6; clicked => { category = 6; } }
-                    Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { category = 2; } }
-                    Category { icon: @image-url("img/home.svg"); text: "Home"; active: category == 3; clicked => { category = 3; } }
-                    Category { icon: @image-url("img/folder.svg"); text: "Collections"; active: category == 5; clicked => { category = 5; root.open-collections(); } }
-                    Category { icon: @image-url("img/download.svg"); text: "Usenet"; active: category == 4; clicked => { category = 4; } }
+                    Category { icon: @image-url("img/person.svg"); text: "Account"; active: category == 0; clicked => { settings-query = ""; category = 0; } }
+                    Category { icon: @image-url("img/settings.svg"); text: "General"; active: category == 7; clicked => { settings-query = ""; category = 7; } }
+                    Category { icon: @image-url("img/play.svg"); text: "Playback"; active: category == 1; clicked => { settings-query = ""; category = 1; } }
+                    Category { icon: @image-url("img/source.svg"); text: "Streams"; active: category == 6; clicked => { settings-query = ""; category = 6; } }
+                    Category { icon: @image-url("img/link.svg"); text: "Addons"; active: category == 2; clicked => { settings-query = ""; category = 2; } }
+                    Category { icon: @image-url("img/home.svg"); text: "Home"; active: category == 3; clicked => { settings-query = ""; category = 3; } }
+                    Category { icon: @image-url("img/folder.svg"); text: "Collections"; active: category == 5; clicked => { settings-query = ""; category = 5; root.open-collections(); } }
+                    Category { icon: @image-url("img/download.svg"); text: "Usenet"; active: category == 4; clicked => { settings-query = ""; category = 4; } }
                 }
                 Wordmark { x: 24 * Theme.u; y: parent.height - 78 * Theme.u; size: 34 * Theme.u; }
                 Note { x: 24 * Theme.u; y: parent.height - 36 * Theme.u; font-size: 12 * Theme.u; text: "Version " + version; }
             }
-            ScrollView {
+            pane := ScrollView {
+                property <length> found: Find.at;
+                changed found => { if found >= 0px { self.content-y = clamp(self.content-y - found + 200 * Theme.u, min(0px, self.visible-height - self.content-height), 0px); } }
                 horizontal-stretch: 1;
                 content-width: self.visible-width;
                 content-height: max(self.visible-height, body.preferred-height);
@@ -1025,8 +1099,58 @@ export component App inherits Window {
                     padding: 34 * Theme.u;
                     spacing: 18 * Theme.u;
                     alignment: start;
-                    Text { text: category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : category == 3 ? "Home" : category == 4 ? "Usenet" : category == 6 ? "Streams" : editor-level == 0 ? "Collections" : editor-level == 1 ? "Collection" : editor-level == 2 ? "Folder" : "Choose lists"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
-                    if category == 0 : VerticalLayout {
+                    Text { text: settings-query != "" ? "Results" : category == 7 ? "General" : category == 0 ? "Account" : category == 1 ? "Playback" : category == 2 ? "Addons" : category == 3 ? "Home" : category == 4 ? "Usenet" : category == 6 ? "Streams" : editor-level == 0 ? "Collections" : editor-level == 1 ? "Collection" : editor-level == 2 ? "Folder" : "Choose lists"; color: Theme.text; font-size: 26 * Theme.u; font-weight: 700; }
+                    if shown-category == -1 && setting-hits.length == 0 : Note { text: "No settings found."; }
+                    if shown-category == -1 && setting-hits.length > 0 : Panel {
+                        for h[i] in setting-hits : Rectangle {
+                            background: hit.has-hover ? #ffffff0a : transparent;
+                            Setting { icon: @image-url("img/settings.svg"); title: h.title; detail: h.page; last: i == setting-hits.length - 1; Mid { Icon { source: @image-url("img/right.svg"); size: 20 * Theme.u; colorize: Theme.dim; } } }
+                            hit := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    category = h.category;
+                                    if h.category == 5 { root.open-collections(); }
+                                    Find.at = -1px;
+                                    Find.target = h.title;
+                                    settings-query = "";
+                                }
+                            }
+                        }
+                    }
+                    if shown-category == 7 : VerticalLayout {
+                        spacing: 18 * Theme.u;
+                        Labeled { text: "Colors"; }
+                        Panel {
+                            Setting {
+                                icon: @image-url("img/settings.svg"); title: "Theme"; detail: theme-picked < themes.length ? themes[theme-picked].name : "Your own color";
+                                Mid {
+                                    HorizontalLayout {
+                                        spacing: 6 * Theme.u;
+                                        for t[i] in themes : Swatch { fill: t.color; active: i == theme-picked; clicked => { root.pick-theme(i); } }
+                                        Swatch { fill: @conic-gradient(#f00 0deg, #ff0 60deg, #0f0 120deg, #0ff 180deg, #00f 240deg, #f0f 300deg, #f00 360deg); active: theme-picked == themes.length; clicked => { root.pick-theme(themes.length); } }
+                                    }
+                                }
+                            }
+                            if theme-picked == themes.length : VerticalLayout {
+                                padding: 20 * Theme.u;
+                                spacing: 14 * Theme.u;
+                                Spectrum { value: Theme.accent; picked(c, done) => { root.pick-color(c, done); } }
+                                HorizontalLayout {
+                                    spacing: 10 * Theme.u;
+                                    alignment: start;
+                                    code := Field { width: 160 * Theme.u; text: theme-code; placeholder: "#1E88E5"; accepted(t) => { root.type-color(t); } }
+                                    Mid { Btn { text: "Use"; clicked => { root.type-color(code.text); } } }
+                                }
+                            }
+                            Setting { icon: @image-url("img/fullscreen.svg"); title: "Pure black background"; detail: "For OLED screens."; last: true; Mid { Toggle { on: pure-black; toggled(v) => { root.set-general("black", v); } } } }
+                        }
+                        Labeled { text: "Window"; }
+                        Panel {
+                            Setting { icon: @image-url("img/download.svg"); title: "Close to tray"; detail: "Closing the window keeps Oxide running next to the clock, so downloads and episode notifications continue."; Mid { Toggle { on: to-tray; toggled(v) => { root.set-general("tray", v); } } } }
+                            Setting { icon: @image-url("img/play.svg"); title: "Start with Windows"; detail: to-tray ? "Oxide starts in the tray without opening its window." : ""; last: true; Mid { Toggle { on: with-windows; toggled(v) => { root.set-general("start", v); } } } }
+                        }
+                    }
+                    if shown-category == 0 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         if signed-in : Panel {
                             Setting {
@@ -1070,7 +1194,7 @@ export component App inherits Window {
                         }
                         if !two-way : Note { text: "Changes you make here stay on this PC."; }
                     }
-                    if category == 1 : Panel {
+                    if shown-category == 1 : Panel {
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Play the next episode automatically"; detail: "Shows a card at the credits, finds the same source and starts after 3 seconds."; Mid { Toggle { on: autoplay; toggled(v) => { root.set-autoplay(v); } } } }
                         Setting { icon: @image-url("img/play.svg"); title: "Ask if you're still watching"; detail: "After three episodes in a row that started by themselves."; Mid { Toggle { on: ask-watching; toggled(v) => { root.set-ask-watching(v); } } } }
                         Setting { icon: @image-url("img/source.svg"); title: "Play torrents directly"; detail: "Other people sharing the file can see your IP address."; Mid { Toggle { on: torrents; toggled(v) => { root.set-torrents(v); } } } }
@@ -1086,7 +1210,7 @@ export component App inherits Window {
                             Mid { Range { width: 200 * Theme.u; height: 24 * Theme.u; value: (sub-size - 24) / 56; picked(v) => { root.set-sub-size(round(24 + v * 56)); } } }
                         }
                     }
-                    if category == 3 : VerticalLayout {
+                    if shown-category == 3 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         Panel {
                             Setting { icon: @image-url("img/home.svg"); title: "Banner at the top"; Mid { Toggle { on: show-banner; toggled(v) => { root.set-home("banner", v ? 1 : 0); } } } }
@@ -1107,7 +1231,7 @@ export component App inherits Window {
                         Labeled { text: "Episodes"; }
                         Panel {
                             Setting { icon: @image-url("img/episodes.svg"); title: "Hide pictures of unwatched episodes"; detail: "Shows the series picture instead, so nothing is spoiled."; Mid { Toggle { on: hide-spoilers; toggled(v) => { root.set-home("spoilers", v ? 1 : 0); } } } }
-                            Setting { icon: @image-url("img/calendar.svg"); title: "Tell me when an episode is out"; detail: "A Windows notification for shows in your library, while Oxide is open."; last: true; Mid { Toggle { on: notify; toggled(v) => { root.set-home("notify", v ? 1 : 0); } } } }
+                            Setting { icon: @image-url("img/calendar.svg"); title: "Tell me when an episode is out"; detail: "A Windows notification for shows in your library, while Oxide is open or in the tray."; last: true; Mid { Toggle { on: notify; toggled(v) => { root.set-home("notify", v ? 1 : 0); } } } }
                         }
                         Labeled { text: "Rows"; }
                         if home-lines.length == 0 : Note { text: "Add an addon with lists to fill Home."; }
@@ -1140,7 +1264,7 @@ export component App inherits Window {
                             }
                         }
                     }
-                    if category == 4 : VerticalLayout {
+                    if shown-category == 4 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         Panel {
                             Setting { icon: @image-url("img/link.svg"); title: "Max connections"; detail: "Limits the combined connections of your providers. Automatic uses each provider's own number."; Mid { Dropdown { options: connection-choices; current: connections; picked(i) => { root.set-connections(i); } } } }
@@ -1161,7 +1285,7 @@ export component App inherits Window {
                             }
                         }
                     }
-                    if category == 6 : VerticalLayout {
+                    if shown-category == 6 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         Panel {
                             for r[i] in auto-rows : Setting {
@@ -1215,7 +1339,7 @@ export component App inherits Window {
                             }
                         }
                     }
-                    if category == 5 && editor-level == 0 : VerticalLayout {
+                    if shown-category == 5 && editor-level == 0 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         HorizontalLayout { alignment: start; Btn { text: "New collection"; primary: true; clicked => { root.collection-action("new", 0); } } }
                         if collection-rows.length == 0 : Note { text: "A collection is a row of folders on Home. Each folder shows the addon or TMDB lists you pick for it."; }
@@ -1228,7 +1352,7 @@ export component App inherits Window {
                             }
                         }
                     }
-                    if category == 5 && editor-level == 1 : VerticalLayout {
+                    if shown-category == 5 && editor-level == 1 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         Panel {
                             EditRow { label: "Name"; placeholder: "Collection name"; value: collection-form.title; edited(t) => { root.collection-field("title", t); } }
@@ -1252,7 +1376,7 @@ export component App inherits Window {
                             Btn { text: "Cancel"; clicked => { root.collection-action("cancel", 0); } }
                         }
                     }
-                    if category == 5 && editor-level == 2 : VerticalLayout {
+                    if shown-category == 5 && editor-level == 2 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         Panel {
                             EditRow { label: "Name"; placeholder: "Folder name"; value: collection-form.title; edited(t) => { root.collection-field("title", t); } }
@@ -1283,7 +1407,7 @@ export component App inherits Window {
                         }
                         HorizontalLayout { alignment: start; Btn { text: "Done"; primary: true; clicked => { root.collection-action("folder-done", 0); } } }
                     }
-                    if category == 5 && editor-level == 3 : VerticalLayout {
+                    if shown-category == 5 && editor-level == 3 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         HorizontalLayout {
                             spacing: 12 * Theme.u;
@@ -1298,7 +1422,7 @@ export component App inherits Window {
                             }
                         }
                     }
-                    if category == 2 : VerticalLayout {
+                    if shown-category == 2 : VerticalLayout {
                         spacing: 18 * Theme.u;
                         HorizontalLayout {
                             spacing: 12 * Theme.u;
@@ -1349,8 +1473,8 @@ export component App inherits Window {
     }
 
     if page == Page.details : Rectangle {
-        Rectangle { background: @linear-gradient(90deg, #0d0d0d 0%, #0d0d0df5 12%, #0d0d0dc0 34%, #0d0d0d59 62%, #0d0d0d2e 86%, #0d0d0d1f 100%); }
-        Rectangle { background: @linear-gradient(180deg, #0d0d0d1f 0%, #0d0d0d1f 55%, #0d0d0dd0 100%); }
+        Rectangle { background: @linear-gradient(90deg, Theme.bg 0%, Theme.bg.with-alpha(0.961) 12%, Theme.bg.with-alpha(0.753) 34%, Theme.bg.with-alpha(0.349) 62%, Theme.bg.with-alpha(0.18) 86%, Theme.bg.with-alpha(0.122) 100%); }
+        Rectangle { background: @linear-gradient(180deg, Theme.bg.with-alpha(0.122) 0%, Theme.bg.with-alpha(0.122) 55%, Theme.bg.with-alpha(0.816) 100%); }
         Rectangle { background: Theme.bg; opacity: clamp(-page-scroll.content-y / (root.height * 0.7), 0, 0.8); }
         page-scroll := ScrollView {
             property <length> pad: 48 * Theme.u;
@@ -1516,7 +1640,7 @@ export component App inherits Window {
 
     if page == Page.streams : Rectangle {
         property <length> panel-x: self.width * 0.485;
-        Rectangle { background: #0d0d0d8c; }
+        Rectangle { background: Theme.bg.with-alpha(0.549); }
         VerticalLayout {
             x: 40 * Theme.u;
             width: panel-x - 80 * Theme.u;
@@ -1979,5 +2103,17 @@ export component App inherits Window {
         border-color: #ffffff1f;
         background: #161618f0;
         t := Text { width: parent.width - 36 * Theme.u; text: toast; color: Theme.text; font-size: 14 * Theme.u; font-weight: 600; overflow: elide; horizontal-alignment: center; }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    callback open;
+    callback quit;
+    icon: @image-url("img/icon.png");
+    tooltip: "Oxide";
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Open Oxide"; activated => { root.open(); } }
+        MenuItem { title: "Quit"; activated => { root.quit(); } }
     }
 }

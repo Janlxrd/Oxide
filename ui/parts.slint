@@ -79,13 +79,30 @@ export global Theme {
     in-out property <float> poster: 176;
     in-out property <float> round: 12;
     out property <string> system: "Segoe UI";
-    out property <color> bg: #0d0d0d;
+    in-out property <color> bg: #0d0d0d;
     out property <color> raised: #1a1a1a;
     out property <color> card: #242424;
-    out property <color> accent: #d81b60;
-    out property <color> bright: #ec407a;
+    in-out property <color> accent: #d81b60;
+    in-out property <color> bright: #ec407a;
+    in-out property <color> on: #f5f7f8;
     out property <color> text: #f5f7f8;
     out property <color> dim: #969ca3;
+}
+
+export struct SettingHit {
+    title: string,
+    page: string,
+    category: int,
+}
+
+export struct ThemeColor {
+    name: string,
+    color: color,
+}
+
+export global Find {
+    in-out property <string> target;
+    in-out property <length> at: -1px;
 }
 
 export component Icon inherits Image {
@@ -144,7 +161,7 @@ export component Btn inherits Rectangle {
     border-radius: self.height / 2;
     opacity: enabled ? 1 : 0.5;
     background: primary ? (area.has-hover ? Theme.bright : Theme.accent) : (area.has-hover ? #383838 : #2a2a2a);
-    label := Text { text: root.text; color: Theme.text; font-size: 14 * Theme.u; font-weight: 600; }
+    label := Text { text: root.text; color: primary ? Theme.on : Theme.text; font-size: 14 * Theme.u; font-weight: 600; }
     area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -175,7 +192,7 @@ export component Chip inherits Rectangle {
     width: t.preferred-width + 28 * Theme.u;
     border-radius: 14 * Theme.u;
     background: active ? Theme.accent : a.has-hover ? #302a2c : #1c1819;
-    t := Text { text: root.text; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; }
+    t := Text { text: root.text; color: active ? Theme.on : Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; }
     a := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -294,7 +311,7 @@ export component Toggle inherits Rectangle {
         width: 20 * Theme.u;
         height: self.width;
         border-radius: self.width / 2;
-        background: Theme.text;
+        background: on ? Theme.on : Theme.text;
         animate x { duration: 150ms; easing: ease-out; }
     }
     TouchArea { mouse-cursor: pointer; clicked => { root.toggled(!on); } }
@@ -334,7 +351,7 @@ component Check inherits Rectangle {
     height: self.width;
     border-radius: self.width / 2;
     background: Theme.accent;
-    Icon { source: @image-url("img/check.svg"); size: 13 * Theme.u; }
+    Icon { source: @image-url("img/check.svg"); size: 13 * Theme.u; colorize: Theme.on; }
 }
 
 export component PosterCard inherits Rectangle {
@@ -406,7 +423,7 @@ component WideCard inherits Rectangle {
         width: tag.preferred-width + 14 * Theme.u;
         height: 24 * Theme.u;
         border-radius: 5 * Theme.u;
-        background: #0d0d0dd0;
+        background: Theme.bg.with-alpha(0.816);
         tag := Text { text: data.tag; color: Theme.text; font-size: 11.5 * Theme.u; font-family: Theme.system; font-weight: 700; }
     }
     VerticalLayout {
@@ -543,9 +560,9 @@ export component HeroView inherits Rectangle {
     clip: true;
     Image { y: 0; width: 100%; height: parent.height - 3px; source: first; image-fit: cover; vertical-alignment: top; }
     Image { y: 0; width: 100%; height: parent.height - 3px; source: second; image-fit: cover; vertical-alignment: top; opacity: use-second ? 1 : 0; animate opacity { duration: 700ms; } }
-    Rectangle { background: @linear-gradient(90deg, #0d0d0d 0%, #0d0d0dd8 12%, #0d0d0d70 36%, #0d0d0d00 62%); }
-    Rectangle { y: 0; height: 24%; background: @linear-gradient(180deg, #0d0d0d8c 0%, #0d0d0d00 100%); }
-    Rectangle { y: parent.height * 45%; height: 55%; background: @linear-gradient(180deg, #0d0d0d00 0%, #0d0d0d2e 40%, #0d0d0dc8 80%, #0d0d0d 98%); }
+    Rectangle { background: @linear-gradient(90deg, Theme.bg 0%, Theme.bg.with-alpha(0.847) 12%, Theme.bg.with-alpha(0.439) 36%, Theme.bg.with-alpha(0) 62%); }
+    Rectangle { y: 0; height: 24%; background: @linear-gradient(180deg, Theme.bg.with-alpha(0.549) 0%, Theme.bg.with-alpha(0) 100%); }
+    Rectangle { y: parent.height * 45%; height: 55%; background: @linear-gradient(180deg, Theme.bg.with-alpha(0) 0%, Theme.bg.with-alpha(0.18) 40%, Theme.bg.with-alpha(0.784) 80%, Theme.bg 98%); }
     VerticalLayout {
         x: 42 * Theme.u;
         width: min(parent.width - 84 * Theme.u, 860 * Theme.u);
@@ -657,7 +674,7 @@ component SideItem inherits Rectangle {
         height: self.width;
         border-radius: 14 * Theme.u;
         background: active ? Theme.accent : transparent;
-        Icon { source: root.icon; size: 22 * Theme.u; colorize: active ? Theme.text : a.has-hover ? Theme.text : Theme.dim; }
+        Icon { source: root.icon; size: 22 * Theme.u; colorize: active ? Theme.on : a.has-hover ? Theme.text : Theme.dim; }
     }
     if wide : Text { x: 63 * Theme.u; text: root.text; color: active || a.has-hover ? Theme.text : Theme.dim; font-size: 16 * Theme.u; font-weight: 600; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -704,10 +721,11 @@ export component Sidebar inherits Rectangle {
 
 component TagChip inherits Rectangle {
     in property <string> text;
+    in property <color> ink: Theme.text;
     width: t.preferred-width + 14 * Theme.u;
     height: 22 * Theme.u;
     border-radius: 5 * Theme.u;
-    t := Text { text: root.text; color: Theme.text; font-size: 11.5 * Theme.u; font-weight: 700; }
+    t := Text { text: root.text; color: ink; font-size: 11.5 * Theme.u; font-weight: 700; }
 }
 
 export component StreamList inherits Rectangle {
@@ -765,7 +783,7 @@ export component StreamList inherits Rectangle {
                     HorizontalLayout {
                         spacing: 10 * Theme.u;
                         Text { horizontal-stretch: 1; text: s.name; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 700; wrap: word-wrap; }
-                        if s.playing : VerticalLayout { alignment: start; TagChip { text: "Playing"; background: Theme.accent; } }
+                        if s.playing : VerticalLayout { alignment: start; TagChip { text: "Playing"; background: Theme.accent; ink: Theme.on; } }
                     }
                     if s.detail != "" : Text { text: s.detail; color: #b3b8bd; font-size: 12.5 * Theme.u; font-family: Theme.system; letter-spacing: 0.4 * Theme.u; line-height-factor: 1.18; wrap: word-wrap; }
                     if s.tags.length > 0 : FlexboxLayout {
@@ -833,7 +851,7 @@ export component HoverCard inherits Rectangle {
             clip: true;
             background: Theme.raised;
             if Hover.has-art : Image { width: 100%; height: 100%; source: Hover.art; image-fit: cover; }
-            Rectangle { background: @linear-gradient(180deg, #0d0d0d00 0%, #0d0d0d14 58%, #0d0d0df0 100%); }
+            Rectangle { background: @linear-gradient(180deg, Theme.bg.with-alpha(0) 0%, Theme.bg.with-alpha(0.078) 58%, Theme.bg.with-alpha(0.941) 100%); }
             if Hover.has-logo : Image { x: 18 * Theme.u; y: parent.height - self.height - 14 * Theme.u; width: 180 * Theme.u; height: 52 * Theme.u; source: Hover.logo; image-fit: contain; horizontal-alignment: left; vertical-alignment: bottom; }
             if !Hover.has-logo : Text { x: 18 * Theme.u; y: parent.height - self.height - 16 * Theme.u; width: parent.width - 36 * Theme.u; text: Hover.data.title; color: Theme.text; font-size: 24 * Theme.u; font-weight: 700; overflow: elide; }
             if Hover.watched : Check { x: parent.width - self.width - 10 * Theme.u; y: 10 * Theme.u; }

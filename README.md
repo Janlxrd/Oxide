@@ -38,6 +38,8 @@ Oxide has fewer features, which is part of the difference.
 - Usenet streams from addons, with your own providers, a connection limit and read-ahead
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too
 - Right-click menus to add to your library, mark as watched, or start from the beginning
+- Seven color themes or a color you pick, and a pure black background
+- Close to the tray, start with Windows, and a search box in Settings
 - An update bar when a new version is out. It downloads, checks and installs the update
 - Import from the Nuvio app on the same PC
 
@@ -51,8 +53,8 @@ Oxide has fewer features, which is part of the difference.
 - Usenet works for streams that come from an addon. Searching your own indexers isn't in yet.
 - Torrents are off until you allow them or connect a debrid account. Downloads of torrents always connect directly.
 - You can't browse the files that are already in your debrid account.
-- Notifications for new episodes come only while Oxide is open.
-- Downloads run only while Oxide is open, and playlist streams (.m3u8, .mpd) can't be downloaded.
+- Notifications for new episodes come only while Oxide is open or in the tray.
+- Downloads run only while Oxide is open or in the tray, and playlist streams (.m3u8, .mpd) can't be downloaded.
 
 Oxide does not host or provide any content. What you see depends on the addons you add.
 

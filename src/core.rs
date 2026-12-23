@@ -179,6 +179,8 @@ pub struct Core {
     pub day: i64,
     pub airing: Rc<VecModel<AirRow>>,
     pub airing_gen: u64,
+    pub tray: Option<crate::Tray>,
+    pub hidden: bool,
     pub home_lines: Rc<VecModel<HomeLine>>,
     pub person: Option<(i64, String)>,
     pub person_gen: u64,
@@ -208,7 +210,7 @@ pub struct Core {
     pub player_episodes: Rc<VecModel<Episode>>,
     pub player_gen: u64,
     pub in_a_row: u32,
-    update: Option<Update>,
+    pub update: Option<Update>,
     setup: Option<PathBuf>,
     pub draft: Option<Draft>,
     pub target: Option<Target>,
@@ -459,6 +461,8 @@ impl Core {
             day: 0,
             airing: Rc::new(VecModel::default()),
             airing_gen: 0,
+            tray: None,
+            hidden: false,
             home_lines: Rc::new(VecModel::default()),
             restart: None,
         };
@@ -489,6 +493,7 @@ impl Core {
         self.refresh_manifests();
         self.look_for_update();
         self.watch_schedule();
+        self.show_tray();
         let images = self.images.clone();
         self.rt.spawn_blocking(move || images.trim());
         if self.state.locked {
@@ -502,7 +507,7 @@ impl Core {
         }
     }
 
-    fn look_for_update(&self) {
+    pub fn look_for_update(&self) {
         let http = self.http.clone();
         self.rt.spawn(async move {
             if let Ok(Some(found)) = update::check(&http, env!("CARGO_PKG_VERSION")).await {
@@ -1821,6 +1826,7 @@ impl Core {
     pub fn show_settings(&mut self) {
         self.show_rules();
         self.show_home_settings();
+        self.show_general();
         let s = &self.state;
         self.ui.set_autoplay(s.autoplay_next);
         self.ui.set_sync_subs(!s.no_sub_sync);
@@ -2164,11 +2170,12 @@ impl Core {
             self.toast(format!("Couldn't switch profile: {e}"));
             return false;
         }
-        let email = self.state.email.clone();
+        let (email, tray) = (self.state.email.clone(), self.state.tray);
         self.state = if index == self.state.profile { State::fresh() } else { State::load(&to) };
         self.state.profile = index;
         self.draft = None;
         self.state.email = email;
+        self.state.tray = tray;
         self.recover_downloads();
         self.home.lines.clear();
         self.metas.clear();

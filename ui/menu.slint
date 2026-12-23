@@ -103,7 +103,7 @@ export component ActionMenu inherits FocusScope {
             height: self.width;
             border-radius: self.width / 2;
             background: Theme.accent;
-            Icon { source: Menu.watched ? @image-url("img/check.svg") : @image-url("img/bookmark.svg"); size: 12 * Theme.u; }
+            Icon { source: Menu.watched ? @image-url("img/check.svg") : @image-url("img/bookmark.svg"); size: 12 * Theme.u; colorize: Theme.on; }
         }
     }
 

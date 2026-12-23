@@ -1,11 +1,10 @@
-use crate::core::{Core, Slot, find_meta, now_ms, post, read_cache, write_cache};
+use crate::core::{Core, Slot, find_meta, now_ms, post, read_cache, with, write_cache};
 use crate::{AirRow, DayCell, Page};
 use futures_util::StreamExt;
 use nuvio::addon::Video;
 use nuvio::calendar::{self, DAY, Show, air, date, local, month_of, weekday};
 use nuvio::toast;
-use slint::winit_030::WinitWindowAccessor;
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -216,7 +215,10 @@ impl Core {
             let (kind, id, name) = (s.kind.clone(), s.id.clone(), s.name.clone());
             let shown = toast::show(&self.dir, &s.name, &text, move || {
                 let (kind, id, name) = (kind.clone(), id.clone(), name.clone());
-                post(move |c| c.open_from_outside(&kind, &id, &name));
+                let _ = slint::invoke_from_event_loop(move || {
+                    crate::general::open_window();
+                    with(|c| c.open_from_outside(&kind, &id, &name));
+                });
             });
             if let Err(e) = shown {
                 eprintln!("showing a notification failed: {e}");
@@ -229,10 +231,6 @@ impl Core {
     }
 
     fn open_from_outside(&mut self, kind: &str, id: &str, name: &str) {
-        self.ui.window().with_winit_window(|w| {
-            w.set_minimized(false);
-            w.focus_window();
-        });
         if self.ui.get_page() != Page::Player {
             self.open(kind, id, name);
         }

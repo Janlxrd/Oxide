@@ -6,6 +6,7 @@ mod core;
 mod details;
 mod editor;
 mod folder;
+mod general;
 mod home;
 mod offline;
 mod playback;
@@ -13,6 +14,7 @@ mod schedule;
 mod sources;
 
 use crate::core::{Core, with};
+use nuvio::startup;
 use nuvio::store::State;
 use slint::ComponentHandle;
 
@@ -24,6 +26,8 @@ fn main() -> anyhow::Result<()> {
         .select()?;
     let ui = App::new()?;
     let dir = nuvio::store::data_dir();
+    let hidden = std::env::args().any(|a| a == startup::HIDDEN);
+    let Some(first) = startup::First::claim(&dir, hidden) else { return Ok(()) };
     let state = State::load(&dir);
     playback::attach(&ui)?;
     Core::install(ui.clone_strong(), rt.handle().clone(), dir, state)?;
@@ -31,7 +35,18 @@ fn main() -> anyhow::Result<()> {
     with(Core::start);
     ui.window().set_size(slint::LogicalSize::new(1280., 760.));
     ui.window().set_maximized(true);
-    ui.run()?;
+    first.watch(|| {
+        let _ = slint::invoke_from_event_loop(general::open_window);
+    });
+    let mut quiet = false;
+    with(|c| {
+        c.hidden = hidden && c.tray.is_some();
+        quiet = c.hidden;
+    });
+    if !quiet {
+        ui.show()?;
+    }
+    slint::run_event_loop_until_quit()?;
     with(|c| c.shut_down());
     playback::detach();
     rt.shutdown_timeout(std::time::Duration::from_secs(1));
@@ -39,6 +54,7 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn wire(ui: &App) {
+    general::connect(ui);
     ui.on_nav(|p| with(|c| c.nav(p)));
     ui.on_back(|| with(Core::back));
     ui.on_open(|p| with(|c| c.open(&p.kind, &p.id, &p.title)));
