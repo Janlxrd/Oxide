@@ -1,7 +1,9 @@
 use crate::core::{Core, Slot, Target, now_ms, post, season_name, seasons_of};
 use crate::{App, Episode, Page, TrackRow, TuneRow};
 use anyhow::{Result, anyhow};
+use nuvio::anime;
 use nuvio::engine::Engine;
+use nuvio::outside;
 use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
 use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle};
@@ -36,6 +38,8 @@ pub struct Session {
     pub stream: Option<Stream>,
     pending: Option<Media>,
     snapshot: Snapshot,
+    lines: Vec<f64>,
+    heard: f64,
     subtitles: Vec<Subtitle>,
     picked_subtitle: Option<usize>,
     media: Media,
@@ -64,6 +68,13 @@ pub fn engine(slot: &Mutex<Option<Arc<Engine>>>, dir: &Path) -> Result<Arc<Engin
     let engine = Arc::new(Engine::open(&dll, dir)?);
     *slot = Some(engine.clone());
     Ok(engine)
+}
+
+async fn subtitle_text(http: &reqwest::Client, url: &str) -> Result<String> {
+    if let Ok(b) = std::fs::read(url) {
+        return Ok(String::from_utf8_lossy(&b).into_owned());
+    }
+    Ok(http.get(url).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?)
 }
 
 pub fn preferred(all: Vec<Subtitle>, lang: &str, most: usize) -> Vec<Subtitle> {
@@ -178,7 +189,7 @@ impl Core {
             let mpv = Mpv::open(&dll)?;
             let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
             MPV.set(Some(mpv));
-            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, skipped: vec![], card: 0, ready: None, card_closed: false, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
+            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), lines: vec![], heard: 0.0, subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, skipped: vec![], card: 0, ready: None, card_closed: false, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
         }
         Ok(self.player.as_mut().unwrap())
     }
@@ -190,8 +201,22 @@ impl Core {
     }
 
     pub fn play(&mut self, stream: Stream) {
+        let player = Some(PathBuf::from(&self.state.outside)).filter(|p| p.is_file());
+        self.play_with(stream, player);
+    }
+
+    pub fn play_with(&mut self, stream: Stream, player: Option<PathBuf>) {
         let Some(target) = self.target.clone() else { return };
+        if player.is_some() && self.ui.get_page() == Page::Player {
+            self.back();
+            self.target = Some(target.clone());
+        }
         let id = self.start_id.fetch_add(1, Ordering::SeqCst) + 1;
+        self.outside = player.map(|p| (id, p));
+        if let Some((_, p)) = &self.outside {
+            self.toast(format!("Opening in {}", outside::name(p)));
+            return self.resolve(id, stream);
+        }
         self.record_progress();
         match self.session() {
             Ok(s) => {
@@ -238,6 +263,10 @@ impl Core {
         self.ui.set_has_episodes(target.video.is_some());
         self.find_parts(id, &target);
         self.load_subtitles(id, stream.subtitles.clone());
+        self.resolve(id, stream);
+    }
+
+    fn resolve(&mut self, id: u64, stream: Stream) {
         match stream.source.clone() {
             Source::Torrent { hash, file_idx, trackers } => {
                 if let Some(d) = self.debrid_takes(&hash) {
@@ -300,6 +329,9 @@ impl Core {
         let video = self.target.as_ref().map(|t| t.id().to_string()).unwrap_or_default();
         let start_ms = self.state.progress.get(&video).filter(|p| !p.finished() && self.restart.as_ref() != Some(&video)).map_or(0, |p| p.position_ms);
         let (audio, sub) = (language_codes(&self.state.audio_lang).join(","), language_codes(&self.state.sub_lang).join(","));
+        if let Some((_, player)) = self.outside.clone().filter(|o| o.0 == id) {
+            return self.open_outside(id, player, &url, &headers, start_ms);
+        }
         let Some(s) = self.player.as_mut().filter(|s| s.id == id) else { return };
         s.pending = Some(Media { url, headers, start_ms, audio_lang: audio, sub_lang: sub });
         if renderer_ready() {
@@ -328,6 +360,10 @@ impl Core {
     }
 
     fn playback_failed(&mut self, id: u64, why: String) {
+        if self.outside.take_if(|o| o.0 == id).is_some() {
+            self.stop_engines();
+            return self.toast(format!("This stream didn't play: {why}"));
+        }
         if self.player.as_ref().is_some_and(|s| s.id == id) && self.ui.get_page() == Page::Player {
             if self.try_another() {
                 return;
@@ -439,6 +475,20 @@ impl Core {
         let old = self.player.take();
         std::thread::spawn(move || drop(old));
         self.ui.window().request_redraw();
+        self.stop_engines();
+        if self.before_pip.is_some() {
+            self.toggle_pip();
+        }
+        self.ui.set_full(false);
+        self.ui.set_panel(0);
+        self.ui.set_player_error("".into());
+    }
+
+    pub fn video_shape(&self) -> f64 {
+        self.player.as_ref().map(|s| s.snapshot.shape).filter(|s| *s > 0.2).unwrap_or(16.0 / 9.0)
+    }
+
+    pub fn stop_engines(&self) {
         let engine = self.engine.clone();
         self.rt.spawn_blocking(move || {
             let engine = engine.lock().unwrap().clone();
@@ -448,9 +498,6 @@ impl Core {
         });
         let usenet = self.usenet.clone();
         self.rt.spawn(async move { drop(usenet.lock().await.take()) });
-        self.ui.set_full(false);
-        self.ui.set_panel(0);
-        self.ui.set_player_error("".into());
     }
 
     fn following(&self) -> Option<Target> {
@@ -740,18 +787,28 @@ impl Core {
     }
 
     fn find_parts(&self, id: u64, target: &Target) {
-        if self.state.no_skip_lookup || !target.meta.id.starts_with("tt") {
+        if self.state.no_skip_lookup {
             return;
         }
+        let (known, http) = (target.meta.id.starts_with("tt"), self.http.clone());
         let mut query = vec![("imdb_id", target.meta.id.clone())];
         match &target.video {
             Some(v) => query.extend([("season", v.season.to_string()), ("episode", v.episode.to_string())]),
             None => query.push(("is_movie", "true".into())),
         }
-        let request = self.http.get("https://api.introdb.app/segments").query(&query).timeout(Duration::from_secs(10));
+        let drawn = target.meta.genres.iter().any(|g| g == "Animation" || g == "Anime");
+        let first = target.video.as_ref().filter(|v| known && drawn && v.season == 1);
+        let anime = anime::episode(target.id()).or(first.map(|v| ("imdb_id", target.meta.id.clone(), v.episode as i64)));
         self.rt.spawn(async move {
-            let Ok(got) = async { request.send().await?.error_for_status()?.json::<serde_json::Value>().await }.await else { return };
-            let parts = tune::known_parts(&got);
+            let mut parts = vec![];
+            if known {
+                let request = http.get("https://api.introdb.app/segments").query(&query).timeout(Duration::from_secs(10));
+                let got = async { request.send().await?.error_for_status()?.json::<serde_json::Value>().await }.await;
+                parts = got.map(|v| tune::known_parts(&v)).unwrap_or_default();
+            }
+            if let Some((source, show, number)) = anime.filter(|_| parts.is_empty()) {
+                parts = anime::look_up(&http, source, &show, number).await.unwrap_or_default();
+            }
             post(move |c| {
                 if let Some(s) = c.player.as_mut().filter(|s| s.id == id) {
                     s.parts = parts;
@@ -804,7 +861,7 @@ impl Core {
 
     pub fn shift_subtitles(&mut self, by: f64) {
         let Some(s) = self.player.as_ref() else { return };
-        let (delay, speed) = if by == 0.0 { (0.0, 1.0) } else { ((s.delay + by).clamp(-60.0, 60.0), s.speed) };
+        let (delay, speed) = if by == 0.0 { (0.0, 1.0) } else { ((s.delay + by).clamp(-7200.0, 7200.0), s.speed) };
         self.time_subtitles(delay, speed);
     }
 
@@ -824,8 +881,7 @@ impl Core {
         let (on, media, http, file) = (s.listening.clone(), s.media.clone(), self.http.clone(), self.dir.join("listen.wav"));
         self.ui.set_syncing(true);
         self.rt.spawn(async move {
-            let saved = std::fs::read(&sub.url).ok();
-            let text = async { if let Some(b) = saved { return Ok(String::from_utf8_lossy(&b).into_owned()) }; anyhow::Ok(http.get(&sub.url).timeout(Duration::from_secs(20)).send().await?.error_for_status()?.text().await?) }.await;
+            let text = subtitle_text(&http, &sub.url).await;
             let heard = on.clone();
             let work = move || -> Result<Option<Fit>> {
                 let cues = subsync::cues(&text?);
@@ -840,6 +896,45 @@ impl Core {
                 }
             });
         });
+    }
+
+    pub fn list_lines(&mut self) {
+        let Some(s) = self.player.as_mut() else { return };
+        let Some(sub) = s.picked_subtitle.and_then(|i| s.subtitles.get(i).cloned()) else { return };
+        s.heard = s.snapshot.position;
+        s.lines.clear();
+        self.ui.set_lines(ModelRc::default());
+        self.ui.set_panel(6);
+        let (id, http) = (s.id, self.http.clone());
+        self.rt.spawn(async move {
+            let lines = subtitle_text(&http, &sub.url).await.map(|t| subsync::lines(&t)).unwrap_or_default();
+            post(move |c| c.show_lines(id, lines));
+        });
+    }
+
+    fn show_lines(&mut self, id: u64, lines: Vec<(f64, String)>) {
+        let Some(s) = self.player.as_mut().filter(|s| s.id == id) else { return };
+        if lines.is_empty() {
+            self.ui.set_panel(1);
+            return self.toast("Couldn't read the lines of these subtitles");
+        }
+        let far = |at: f64| (at * s.speed + s.delay - s.heard).abs();
+        let near = (0..lines.len()).min_by(|a, b| far(lines[*a].0).total_cmp(&far(lines[*b].0))).unwrap_or(0);
+        let from = near.saturating_sub(40);
+        let shown = &lines[from..lines.len().min(near + 41)];
+        s.lines = shown.iter().map(|l| l.0).collect();
+        let rows: Vec<TrackRow> = shown.iter().enumerate().map(|(i, l)| TrackRow { id: i as i32, label: format!("{}  {}", time(l.0), l.1).into(), selected: from + i == near }).collect();
+        self.ui.set_near_line((near - from) as i32);
+        self.ui.set_lines(ModelRc::new(VecModel::from(rows)));
+    }
+
+    pub fn pick_line(&mut self, i: usize) {
+        let Some(s) = self.player.as_ref() else { return };
+        let Some(at) = s.lines.get(i) else { return };
+        let (delay, speed) = (s.heard - at * s.speed, s.speed);
+        self.time_subtitles(delay, speed);
+        self.ui.set_panel(0);
+        self.toast(format!("Subtitles synced ({delay:+.1} s)"));
     }
 
     fn subtitles_synced(&mut self, fit: Option<Fit>, asked: bool) {

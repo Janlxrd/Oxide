@@ -1,6 +1,7 @@
 use crate::details::Stop;
 use crate::home::{CONTINUE, UPCOMING};
 use crate::schedule::{short_date, today};
+use crate::screen::Before;
 use crate::sources::Picking;
 use crate::{AddonRow, AirRow, HomeLine, App, CastRow, TrailerRow, ProviderForm, Details, Episode, FeedRow, Hero, Hover, Menu, MenuItem, Page, Poster, Season, folder, offline, playback};
 use anyhow::{Result, anyhow};
@@ -130,6 +131,7 @@ pub enum Action {
     Dismiss(String),
     Play(usize),
     Download(Stream),
+    PlayIn(Stream, Option<PathBuf>),
     PlayDownload(i64),
     ToggleDownload(i64),
     DeleteDownload(i64),
@@ -213,6 +215,9 @@ pub struct Core {
     pub update: Option<Update>,
     setup: Option<PathBuf>,
     pub draft: Option<Draft>,
+    pub players: Vec<PathBuf>,
+    pub outside: Option<(u64, PathBuf)>,
+    pub before_pip: Option<Before>,
     pub target: Option<Target>,
     pub listed: Option<Target>,
     pub found: Vec<Option<Found>>,
@@ -442,6 +447,9 @@ impl Core {
             update: None,
             setup: None,
             draft: None,
+            players: vec![],
+            outside: None,
+            before_pip: None,
             target: None,
             listed: None,
             found: vec![],
@@ -1607,6 +1615,11 @@ impl Core {
             }
             Action::Play(i) => return self.pick_stream(i),
             Action::Download(s) => return self.start_download(s),
+            Action::PlayIn(s, player) => {
+                self.stop_picking();
+                self.target = self.listed.clone();
+                return self.play_with(s, player);
+            }
             Action::PlayDownload(id) => return self.play_download(id),
             Action::ToggleDownload(id) => return self.toggle_download(id),
             Action::DeleteDownload(id) => return self.ask_delete(id),
@@ -1827,6 +1840,7 @@ impl Core {
         self.show_rules();
         self.show_home_settings();
         self.show_general();
+        self.show_players();
         let s = &self.state;
         self.ui.set_autoplay(s.autoplay_next);
         self.ui.set_sync_subs(!s.no_sub_sync);

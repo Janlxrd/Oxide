@@ -11,6 +11,7 @@ mod home;
 mod offline;
 mod playback;
 mod schedule;
+mod screen;
 mod sources;
 
 use crate::core::{Core, with};
@@ -55,6 +56,7 @@ fn main() -> anyhow::Result<()> {
 
 fn wire(ui: &App) {
     general::connect(ui);
+    screen::connect(ui);
     ui.on_nav(|p| with(|c| c.nav(p)));
     ui.on_back(|| with(Core::back));
     ui.on_open(|p| with(|c| c.open(&p.kind, &p.id, &p.title)));

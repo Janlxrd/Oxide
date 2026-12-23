@@ -103,3 +103,12 @@ fn only_downloads_the_part_it_listens_to() {
     assert!((spot.speech.len() as i64 - 187).abs() <= 2, "{}", spot.speech.len());
     assert!(sent < film.len() / 2, "read {sent} of {} in {took}", film.len());
 }
+
+#[test]
+fn lines_are_read_without_tags() {
+    let srt = "1\r\n00:00:05,500 --> 00:00:07,000\r\n<i>Hello</i>\r\nthere\r\n\r\n2\r\n00:00:01,000 --> 00:00:02,000\r\n<b></b>\r\n";
+    assert_eq!(nuvio::subsync::lines(srt), [(5.5, "Hello there".to_string())]);
+    let ass = "Dialogue: 0,0:01:02.50,0:01:04.00,Default,,0,0,0,,{\\an8}Wait, what?\\NNo.";
+    assert_eq!(nuvio::subsync::lines(ass), [(62.5, "Wait, what? No.".to_string())]);
+    assert!(nuvio::subsync::lines("Dialogue: 0").is_empty());
+}

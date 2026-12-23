@@ -32,9 +32,12 @@ Oxide has fewer features, which is part of the difference.
 - Resume, audio and subtitle tracks, and subtitle size
 - A next episode card at the credits that starts the same source by itself, and an episodes panel in the player
 - Playback speed, zoom and stretch, audio delay, volume boost and night mode
-- Subtitle color, weight, outline, background and height
-- Chapters, and skip buttons for intros, recaps and outros, or skip them automatically. The times come from the chapters or from IntroDB
-- Subtitle delay, and automatic sync for addon subtitles. Oxide listens to a few short parts of the video and lines the subtitles up with the speech
+- Subtitle color, weight, outline and its color, background and height
+- Chapters, and skip buttons for intros, recaps and outros, or skip them automatically. The times come from the chapters, IntroDB, or AniSkip for anime
+- Subtitle delay, and automatic sync for addon subtitles. Oxide listens to a few short parts of the video and lines the subtitles up with the speech. You can also pick the line you just heard
+- Picture in picture: a small window that stays on top of your other windows
+- Play videos in VLC, mpv, MPC, PotPlayer or any other program
+- Louder dialogue in surround sound, a choice of decoding on the graphics card or the processor, and how much to load ahead
 - Usenet streams from addons, with your own providers, a connection limit and read-ahead
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too
 - Right-click menus to add to your library, mark as watched, or start from the beginning

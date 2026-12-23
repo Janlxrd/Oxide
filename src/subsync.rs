@@ -35,6 +35,35 @@ fn seconds(s: &str) -> Option<f64> {
     Some(total)
 }
 
+pub fn lines(text: &str) -> Vec<(f64, String)> {
+    let clean = |s: &str| {
+        let (mut out, mut inside) = (String::new(), false);
+        for c in s.replace("\\N", " ").replace("\\n", " ").chars() {
+            match c {
+                '<' | '{' => inside = true,
+                '>' | '}' => inside = false,
+                _ if !inside => out.push(c),
+                _ => {}
+            }
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let mut out = vec![];
+    let mut all = text.lines();
+    while let Some(line) = all.next() {
+        let found = if let Some((a, _)) = line.split_once("-->") {
+            let said: Vec<&str> = all.by_ref().take_while(|l| !l.trim().is_empty()).collect();
+            seconds(a).map(|a| (a, clean(&said.join(" "))))
+        } else {
+            let mut parts = line.strip_prefix("Dialogue:").unwrap_or_default().splitn(10, ',').skip(1);
+            parts.next().and_then(seconds).zip(parts.nth(7).map(clean))
+        };
+        out.extend(found.filter(|f| !f.1.is_empty()));
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
 pub fn cues(text: &str) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = text
         .lines()

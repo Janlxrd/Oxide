@@ -146,6 +146,7 @@ pub struct State {
     pub season_text: bool,
     pub no_sub_sync: bool,
     pub no_skip_lookup: bool,
+    pub outside: String,
     pub auto_skip: Vec<String>,
     pub ask_watching: bool,
     pub tunes: HashMap<String, usize>,

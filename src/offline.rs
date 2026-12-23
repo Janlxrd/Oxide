@@ -2,6 +2,7 @@ use crate::core::{Action, Choice, Core, Slot, Target, now_ms, picture, post, see
 use crate::{DownloadRow, Menu, Page, playback};
 use nuvio::downloads::{self, Download, Status, size};
 use nuvio::images::Pixels;
+use nuvio::outside;
 use nuvio::stream::{Source, Stream, Subtitle};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::HashMap;
@@ -54,6 +55,13 @@ impl Core {
         let mut choices: Vec<Choice> = vec![("play", "Play".into(), Action::Play(index))];
         if matches!(s.source, Source::Direct(_) | Source::Torrent { .. }) {
             choices.push(("download", "Download file".into(), Action::Download(s.clone())));
+        }
+        if !matches!(s.source, Source::External(_)) {
+            if !self.state.outside.is_empty() {
+                choices.push(("play", "Play in Oxide".into(), Action::PlayIn(s.clone(), None)));
+            } else if let Some(p) = self.other_player() {
+                choices.push(("play", format!("Play in {}", outside::name(&p)), Action::PlayIn(s.clone(), Some(p))));
+            }
         }
         self.ui.global::<Menu>().set_watched(false);
         self.ui.global::<Menu>().set_saved(false);

@@ -506,6 +506,19 @@ component Shift inherits HorizontalLayout {
     Btn { text: "Reset"; clicked => { root.moved(0); } }
 }
 
+component PipButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 30px;
+    out property <bool> over: area.has-hover;
+    callback clicked;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: area.has-hover ? #000000d9 : #00000099;
+    Icon { source: icon; size: root.size * 0.6; colorize: Theme.text; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 component Choice inherits VerticalLayout {
     in property <TuneRow> tune;
     callback picked(int);
@@ -524,8 +537,8 @@ export component App inherits Window {
     icon: @image-url("img/icon.png");
     preferred-width: 1280px;
     preferred-height: 760px;
-    min-width: 900px;
-    min-height: 560px;
+    min-width: pip ? 240px : 900px;
+    min-height: pip ? 135px : 560px;
     background: page == Page.player ? black : Theme.bg;
     default-font-family: "Segoe UI";
 
@@ -756,7 +769,14 @@ export component App inherits Window {
     in-out property <int> panel;
     in-out property <bool> controls: true;
     in-out property <bool> full;
+    in property <bool> pip;
+    in property <[TrackRow]> lines;
+    in property <int> near-line;
+    in property <[string]> play-in;
+    in property <int> play-in-picked;
     full-screen: full;
+    no-frame: pip;
+    always-on-top: pip;
 
     callback nav(Page);
     callback back;
@@ -816,6 +836,11 @@ export component App inherits Window {
     callback set-look-up-parts(bool);
     callback shift-subs(float);
     callback sync-to-audio();
+    callback list-lines();
+    callback pick-line(int);
+    callback pick-player(int);
+    callback toggle-pip();
+    callback drag-window(bool);
     callback shift-audio(float);
     callback pick-tune(int, int);
     callback pick-chapter(int);
@@ -1198,10 +1223,11 @@ export component App inherits Window {
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Play the next episode automatically"; detail: "Shows a card at the credits, finds the same source and starts after 3 seconds."; Mid { Toggle { on: autoplay; toggled(v) => { root.set-autoplay(v); } } } }
                         Setting { icon: @image-url("img/play.svg"); title: "Ask if you're still watching"; detail: "After three episodes in a row that started by themselves."; Mid { Toggle { on: ask-watching; toggled(v) => { root.set-ask-watching(v); } } } }
                         Setting { icon: @image-url("img/source.svg"); title: "Play torrents directly"; detail: "Other people sharing the file can see your IP address."; Mid { Toggle { on: torrents; toggled(v) => { root.set-torrents(v); } } } }
+                        Setting { icon: @image-url("img/play.svg"); title: "Play videos in"; detail: "Another player opens in its own window. Oxide won't know how far you got there."; Mid { Dropdown { options: play-in; current: play-in-picked; picked(i) => { root.pick-player(i); } } } }
                         Setting { icon: @image-url("img/audio.svg"); title: "Audio language"; detail: "Two or three letter code, like en or jpn"; Mid { al := Field { width: 90 * Theme.u; text: audio-lang; edited(t) => { root.set-langs(t, sub-lang); } } } }
                         Setting { icon: @image-url("img/subs.svg"); title: "Subtitle language"; detail: "Leave empty for no preference"; Mid { sl := Field { width: 90 * Theme.u; text: sub-lang; edited(t) => { root.set-langs(audio-lang, t); } } } }
                         Setting { icon: @image-url("img/subs.svg"); title: "Sync addon subtitles to the audio"; detail: "Listens to a few short parts of the video when you pick one. Uses up to 250 MB."; Mid { Toggle { on: sync-subs; toggled(v) => { root.set-sync-subs(v); } } } }
-                        Setting { icon: @image-url("img/skip-next.svg"); title: "Skip buttons for intros and credits"; detail: "Looks up the times on IntroDB, which gets the IMDb number of what you play."; Mid { Toggle { on: look-up-parts; toggled(v) => { root.set-look-up-parts(v); } } } }
+                        Setting { icon: @image-url("img/skip-next.svg"); title: "Skip buttons for intros and credits"; detail: "Looks up the times on IntroDB, and on AniSkip for anime. They see which title you play."; Mid { Toggle { on: look-up-parts; toggled(v) => { root.set-look-up-parts(v); } } } }
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Skip intros automatically"; detail: "Also anime openings."; Mid { Toggle { on: skip-intros; toggled(v) => { root.set-auto-skip("intro", v); } } } }
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Skip recaps automatically"; detail: "The \"previously on\" part."; Mid { Toggle { on: skip-recaps; toggled(v) => { root.set-auto-skip("recap", v); } } } }
                         Setting { icon: @image-url("img/skip-next.svg"); title: "Skip outros automatically"; detail: "When there is a next episode, its card shows instead."; Mid { Toggle { on: skip-outros; toggled(v) => { root.set-auto-skip("outro", v); } } } }
@@ -1676,8 +1702,8 @@ export component App inherits Window {
 
     if page == Page.player : keys := FocusScope {
         property <int> idle;
-        property <bool> resting: paused && idle >= 5 && panel == 0 && !player-loading && player-error == "";
-        property <bool> shown: controls && !resting && !player-loading && player-error == "";
+        property <bool> resting: !pip && paused && idle >= 5 && panel == 0 && !player-loading && player-error == "";
+        property <bool> shown: !pip && controls && !resting && !player-loading && player-error == "";
         Timer { interval: 1s; running: paused; triggered => { idle += 1; } }
         property <length> hp: 28 * Theme.u;
         init => { self.focus(); }
@@ -1689,6 +1715,7 @@ export component App inherits Window {
             if e.text == Key.RightArrow { root.skip(10); return accept; }
             if e.text == Key.UpArrow { root.set-volume(min(200, volume + 5)); return accept; }
             if e.text == Key.DownArrow { root.set-volume(max(0, volume - 5)); return accept; }
+            if e.text == "p" || (pip && (e.text == "f" || e.text == Key.Escape)) { root.toggle-pip(); return accept; }
             if e.text == "f" { root.full = !root.full; return accept; }
             if e.text == Key.Escape { if panel != 0 { panel = 0; } else if full { full = false; } else { root.back(); } return accept; }
             reject
@@ -1797,11 +1824,12 @@ export component App inherits Window {
             y: 34 * Theme.u;
             height: 44 * Theme.u;
             spacing: 10 * Theme.u;
-            visible: controls && panel == 0 && !resting;
+            visible: controls && panel == 0 && !resting && !pip;
+            if !player-loading && player-error == "" : Round { size: 44 * Theme.u; icon: @image-url("img/pip.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { root.toggle-pip(); } }
             Round { size: 44 * Theme.u; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { full = !full; } }
             Round { size: 44 * Theme.u; icon: @image-url("img/close.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { root.back(); } }
         }
-        if next-card && panel == 0 && (asking || !resting) : Rectangle {
+        if next-card && !pip && panel == 0 && (asking || !resting) : Rectangle {
             x: parent.width - self.width - hp;
             y: parent.height - self.height - 116 * Theme.u;
             width: 440 * Theme.u;
@@ -1841,7 +1869,7 @@ export component App inherits Window {
         if skip-part != "" && !next-card : SkipButton {
             x: parent.width - self.width - hp;
             y: parent.height - 160 * Theme.u;
-            visible: panel == 0 && !resting && (shown || self.elapsed < 1);
+            visible: panel == 0 && !pip && !resting && (shown || self.elapsed < 1);
             text: skip-part;
             controls: shown;
             clicked => { root.skip-part-now(); }
@@ -1908,7 +1936,38 @@ export component App inherits Window {
                 }
             }
         }
-        if panel == 1 || panel == 2 || panel == 4 : TouchArea {
+        if pip : small := TouchArea {
+            property <bool> over: self.has-hover || corner.has-hover || toggle.over || restore.over || shut.over;
+            pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-window(false); } }
+            double-clicked => { root.toggle-pip(); }
+            Rectangle { background: #00000066; visible: small.over; }
+            HorizontalLayout {
+                x: parent.width - self.preferred-width - 8px;
+                y: 8px;
+                height: 30px;
+                spacing: 6px;
+                visible: small.over;
+                restore := PipButton { icon: @image-url("img/fullscreen.svg"); clicked => { root.toggle-pip(); } }
+                shut := PipButton { icon: @image-url("img/close.svg"); clicked => { root.back(); } }
+            }
+            toggle := PipButton { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; size: 46px; visible: small.over; icon: paused ? @image-url("img/play.svg") : @image-url("img/pause.svg"); clicked => { root.toggle-pause(); } }
+            Rectangle {
+                y: parent.height - 4px;
+                height: 4px;
+                visible: small.over && duration > 0;
+                background: #ffffff40;
+                Rectangle { x: 0; width: parent.width * min(1, position / max(1, duration)); background: Theme.accent; }
+            }
+            corner := TouchArea {
+                x: parent.width - 18px;
+                y: parent.height - 18px;
+                width: 18px;
+                height: 18px;
+                mouse-cursor: nwse-resize;
+                pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-window(true); } }
+            }
+        }
+        if panel == 1 || panel == 2 || panel == 4 || panel == 6 : TouchArea {
             clicked => { panel = 0; }
             Rectangle { background: #0000008a; }
             Rectangle {
@@ -1920,13 +1979,16 @@ export component App inherits Window {
                 background: #16171d;
                 clip: true;
                 TouchArea { }
-                Text { x: 24 * Theme.u; y: 22 * Theme.u; text: panel == 1 ? "Subtitles" : panel == 2 ? "Audio" : "Playback"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+                Text { x: 24 * Theme.u; y: 22 * Theme.u; text: panel == 1 ? "Subtitles" : panel == 2 ? "Audio" : panel == 6 ? "Which line did you just hear?" : "Playback"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
                 Round { x: parent.width - 54 * Theme.u; y: 16 * Theme.u; size: 36 * Theme.u; icon-size: 18 * Theme.u; background: #ffffff14; icon: @image-url("img/close.svg"); clicked => { panel = 0; } }
                 ScrollView {
                     y: 64 * Theme.u;
                     height: parent.height - self.y - 12 * Theme.u;
                     content-width: self.visible-width;
                     content-height: tracks.preferred-height;
+                    property <length> aim: panel == 6 && lines.length > 0 ? near-line * 48 * Theme.u : 0px;
+                    property <bool> aimed;
+                    Timer { interval: 50ms; running: aim > 0px && !aimed; triggered => { aimed = true; parent.content-y = clamp(144 * Theme.u - aim, min(0px, parent.visible-height - parent.content-height), 0px); } }
                     tracks := VerticalLayout {
                         width: parent.visible-width;
                         height: self.preferred-height;
@@ -1937,10 +1999,13 @@ export component App inherits Window {
                         if panel == 2 : Shift { value: audio-delay; moved(by) => { root.shift-audio(by); } }
                         if panel == 1 && addon-picked : HorizontalLayout {
                             alignment: start;
+                            spacing: 8 * Theme.u;
                             Btn { text: syncing ? "Listening..." : "Sync to audio"; enabled: !syncing; clicked => { root.sync-to-audio(); } }
+                            Btn { text: "Pick a line"; clicked => { root.list-lines(); } }
                         }
                         if panel == 1 : Track { text: "Off"; active: sub-off; clicked => { root.pick-sub(0); } }
-                        if panel != 4 : VerticalLayout { spacing: 6 * Theme.u; for t in panel == 1 ? subs : audio : Track { text: t.label; active: t.selected; clicked => { if panel == 1 { root.pick-sub(t.id); } else { root.pick-audio(t.id); } } } }
+                        if panel == 6 : VerticalLayout { spacing: 6 * Theme.u; for t in lines : Track { text: t.label; active: t.selected; clicked => { root.pick-line(t.id); } } }
+                        if panel == 1 || panel == 2 : VerticalLayout { spacing: 6 * Theme.u; for t in panel == 1 ? subs : audio : Track { text: t.label; active: t.selected; clicked => { if panel == 1 { root.pick-sub(t.id); } else { root.pick-audio(t.id); } } } }
                         if panel == 1 && addon-subs.length > 0 : Text { text: "From addons"; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; height: 34 * Theme.u; vertical-alignment: center; }
                         if panel == 1 : VerticalLayout { spacing: 6 * Theme.u; for t in addon-subs : Track { text: t.label; active: t.selected; clicked => { root.pick-addon-sub(t.id); } } }
                         if panel != 1 || !sub-off : VerticalLayout { for t in tunes : VerticalLayout { if t.panel == panel : Choice { tune: t; picked(i) => { root.pick-tune(t.id, i); } } } }

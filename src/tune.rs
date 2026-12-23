@@ -19,6 +19,13 @@ pub const TUNES: &[Tune] = &[
     tune("sub-color", 1, "Color", 0, &[("White", &[("sub-color", "#FFFFFF")]), ("Gray", &[("sub-color", "#BFBFBF")]), ("Yellow", &[("sub-color", "#FFE14D")]), ("Cyan", &[("sub-color", "#6FE3FF")]), ("Green", &[("sub-color", "#7CF08A")])]),
     tune("sub-bold", 1, "Weight", 0, &[("Normal", &[("sub-bold", "no")]), ("Bold", &[("sub-bold", "yes")])]),
     tune("sub-outline", 1, "Outline", 1, &[("None", &[("sub-outline-size", "0")]), ("Thin", &[("sub-outline-size", "1.65")]), ("Thick", &[("sub-outline-size", "3.5")])]),
+    tune("sub-outline-color", 1, "Outline color", 0, &[
+        ("Black", &[("sub-outline-color", "#000000")]),
+        ("Gray", &[("sub-outline-color", "#5A5A5A")]),
+        ("White", &[("sub-outline-color", "#FFFFFF")]),
+        ("Blue", &[("sub-outline-color", "#1B3A8A")]),
+        ("Red", &[("sub-outline-color", "#8A1B1B")]),
+    ]),
     tune("sub-back", 1, "Background", 0, &[
         ("None", &[("sub-border-style", "outline-and-shadow"), ("sub-back-color", "#00000000")]),
         ("Dim", &[("sub-border-style", "background-box"), ("sub-back-color", "#99000000")]),
@@ -26,12 +33,23 @@ pub const TUNES: &[Tune] = &[
     ]),
     tune("sub-height", 1, "Height", 0, &[("Low", &[("sub-margin-y", "34")]), ("Middle", &[("sub-margin-y", "90")]), ("High", &[("sub-margin-y", "160")])]),
     tune("boost", 2, "Boost", 0, &[("Off", &[]), ("+3 dB", &[("af", "lavfi=[volume=3dB]")]), ("+6 dB", &[("af", "lavfi=[volume=6dB]")]), ("+10 dB", &[("af", "lavfi=[volume=10dB]")])]),
+    tune("dialogue", 2, "Dialogue in surround sound", 0, &[
+        ("Normal", &[("audio-swresample-o", "center_mix_level=0.7071")]),
+        ("Louder", &[("audio-swresample-o", "center_mix_level=1.4")]),
+        ("Loudest", &[("audio-swresample-o", "center_mix_level=2.0")]),
+    ]),
     tune("night", 2, "Night mode", 0, &[("Off", &[]), ("On", &[("af", "lavfi=[acompressor=threshold=-26dB:ratio=5:attack=15:release=300:makeup=8dB]")])]),
     tune("speed", 4, "Speed", 2, &[("0.5x", &[("speed", "0.5")]), ("0.75x", &[("speed", "0.75")]), ("1x", &[("speed", "1")]), ("1.25x", &[("speed", "1.25")]), ("1.5x", &[("speed", "1.5")]), ("2x", &[("speed", "2")])]),
     tune("picture", 4, "Picture", 0, &[
         ("Fit", &[("keepaspect", "yes"), ("panscan", "0")]),
         ("Zoom", &[("keepaspect", "yes"), ("panscan", "1")]),
         ("Stretch", &[("keepaspect", "no"), ("panscan", "0")]),
+    ]),
+    tune("decoder", 4, "Decoding", 0, &[("Graphics card", &[("hwdec", "auto")]), ("Processor", &[("hwdec", "no")])]),
+    tune("buffer", 4, "Load ahead", 1, &[
+        ("50 MB", &[("demuxer-max-bytes", "52428800")]),
+        ("150 MB", &[("demuxer-max-bytes", "157286400")]),
+        ("500 MB", &[("demuxer-max-bytes", "524288000")]),
     ]),
 ];
 

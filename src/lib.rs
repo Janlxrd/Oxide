@@ -1,5 +1,6 @@
 pub mod about;
 pub mod addon;
+pub mod anime;
 pub mod calendar;
 pub mod collections;
 pub mod debrid;
@@ -9,6 +10,7 @@ pub mod finder;
 pub mod images;
 pub mod import;
 pub mod json;
+pub mod outside;
 pub mod pick;
 pub mod player;
 pub mod seasons;
