@@ -19,7 +19,9 @@ Oxide has fewer features, which is part of the difference.
 ## What it does
 
 - Home with Continue Watching and your addon catalogs, search, details, and library
-- Streams from your Stremio addons, played with mpv
+- Your Nuvio collections on Home, in the order you set in Nuvio
+- Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
+- A Sources panel in the player to switch streams while you watch
 - Resume, audio and subtitle tracks, subtitle size, and next episode autoplay
 - Downloads to watch offline: right-click a stream and choose Download file. They pause, resume, and pick up where they stopped after a restart, and matching subtitles are saved too
 - Right-click menus to add to your library, mark as watched, or start from the beginning
@@ -28,6 +30,7 @@ Oxide has fewer features, which is part of the difference.
 ## What it doesn't do
 
 - Sync covers your library, watched marks and progress. Addon changes stay on your PC. You can turn off sending for a profile in Settings. Oxide saves a backup of a profile before it sends anything, but it can't restore that backup for you yet.
+- Collections can only be viewed. Create and edit them in Nuvio. Lists from TMDB need your own TMDB key, and Trakt lists don't load.
 - No Trakt, Simkl, Usenet, watch parties, or plugins.
 - Torrents are off until you allow them.
 - Downloads run only while Oxide is open, and playlist streams (.m3u8, .mpd) can't be downloaded.

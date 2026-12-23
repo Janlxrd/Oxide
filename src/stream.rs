@@ -75,6 +75,91 @@ impl Stream {
     }
 }
 
+const GRAY: u32 = 0x4a4d52;
+
+const TAGS: [&[(&str, u32, &str)]; 9] = [
+    &[("4K", 0x7b3fd1, "2160p|4k|uhd"), ("1440p", 0x2f6fd6, "1440p"), ("1080p", 0x1f8f4d, "1080p|1080i"), ("720p", 0x2b7a8c, "720p"), ("480p", GRAY, "480p|576p")],
+    &[("CAM", 0xb3261e, "cam|hdcam|camrip|hdts|telesync")],
+    &[("Remux", 0xc2500f, "remux|bdremux")],
+    &[("BluRay", 0xb7791f, "bluray|blu ray|bdrip|brrip|bdremux"), ("WebRip", 0x9a7b00, "webrip|web rip"), ("WebDL", 0x9a7b00, "webdl|web dl|web h264|web h265|web x264|web x265")],
+    &[("Dolby Vision", GRAY, "dv|dovi|dolby vision")],
+    &[("HDR10+", GRAY, "hdr10+|hdr10plus"), ("HDR", GRAY, "hdr|hdr10")],
+    &[
+        ("TrueHD", GRAY, "truehd|true hd"),
+        ("DTS:X", GRAY, "dtsx|dts x"),
+        ("DTS-HD MA", GRAY, "dts hd ma|dtshd ma|dts ma"),
+        ("DTS-HD", GRAY, "dts hd|dtshd"),
+        ("DTS", GRAY, "dts"),
+        ("DD+", GRAY, "ddp|dd+|eac3|e ac3|dolby digital plus"),
+        ("DD", GRAY, "dd|ac3|dolby digital"),
+    ],
+    &[("Atmos", GRAY, "atmos|ddpa")],
+    &[
+        ("Prime Video", 0x1a6fb5, "amzn"),
+        ("Netflix", 0xa81d24, "nf"),
+        ("Disney+", 0x1b3f9c, "dsnp"),
+        ("Apple TV+", GRAY, "atvp"),
+        ("Max", 0x3b2fb3, "hmax"),
+        ("Hulu", 0x178a54, "hulu"),
+    ],
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tag {
+    pub label: String,
+    pub color: u32,
+}
+
+fn words(src: &str) -> Vec<String> {
+    let mut out = vec![];
+    for w in src.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '+').filter(|w| !w.is_empty()) {
+        match ["ddpa", "ddp", "dd+", "dd", "eac3", "ac3", "truehd", "dts"].iter().find(|a| w.strip_prefix(**a).is_some_and(|r| r.len() == 1 && r.as_bytes()[0].is_ascii_digit())) {
+            Some(a) => out.extend([a.to_string(), w[a.len()..].to_string()]),
+            None => out.push(w.to_string()),
+        }
+    }
+    out
+}
+
+fn channels(src: &str) -> Option<&'static str> {
+    ["7.1", "5.1", "2.0"].into_iter().find(|c| {
+        src.match_indices(c).any(|(i, _)| {
+            let before = src[..i].as_bytes();
+            let mut after = src[i + 3..].chars();
+            let part_of_number = matches!(before, [.., d, b'.' | b' '] if d.is_ascii_digit()) || before.last().is_some_and(u8::is_ascii_digit);
+            !part_of_number && !after.next().is_some_and(|c| c.is_ascii_alphanumeric()) && !after.next().is_some_and(|c| c.is_ascii_digit())
+        })
+    })
+}
+
+impl Stream {
+    pub fn tags(&self) -> Vec<Tag> {
+        let src = format!("{}\n{}\n{}", self.filename.as_deref().unwrap_or_default(), self.name, self.description);
+        let words = words(&src);
+        let has = |way: &str| {
+            let way: Vec<&str> = way.split(' ').collect();
+            words.windows(way.len()).any(|w| w == way)
+        };
+        let tag = |label: &str, color| Tag { label: label.into(), color };
+        let mut out: Vec<Tag> = TAGS
+            .iter()
+            .filter_map(|group| group.iter().find(|(_, _, ways)| ways.split('|').any(has)))
+            .map(|(label, color, _)| tag(label, *color))
+            .collect();
+        out.extend(channels(&src).map(|c| tag(c, GRAY)));
+        match self.source {
+            Source::Torrent { .. } => out.push(tag("Torrent", GRAY)),
+            Source::External(_) => out.push(tag("Opens in browser", GRAY)),
+            Source::Unsupported(_) => out.push(tag("Not supported yet", GRAY)),
+            Source::Direct(_) => {}
+        }
+        if let Some(size) = self.size.filter(|b| *b > 0) {
+            out.push(tag(&format!("SIZE {:.1} GB", size as f64 / 1e9), 0));
+        }
+        out
+    }
+}
+
 fn trackers(sources: &[String]) -> Vec<String> {
     sources.iter().filter_map(|s| s.strip_prefix("tracker:").map(str::to_string)).collect()
 }
@@ -119,6 +204,17 @@ mod tests {
         let s = p(json!({"url":"https://x","title":"T","behaviorHints":{"proxyHeaders":{"request":{"Referer":"r","Bad":1}}}})).unwrap();
         assert_eq!(s.headers, [("Referer".to_string(), "r".to_string())]);
         assert_eq!(s.description, "T");
+    }
+
+    #[test]
+    fn tags_come_from_the_release_name() {
+        let tags = |name: &str| p(json!({"url":"https://x","name":"A","behaviorHints":{"filename":name}})).unwrap().tags().into_iter().map(|t| t.label).collect::<Vec<_>>();
+        assert_eq!(tags("Show.S01E01.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-GRP.mkv"), ["1080p", "Remux", "BluRay", "DTS-HD MA", "5.1"]);
+        assert_eq!(tags("Show.S01E01.2160p.AMZN.WEB-DL.DDP5.1.Atmos.DV.HDR10+.H.265.mkv"), ["4K", "WebDL", "Dolby Vision", "HDR10+", "DD+", "Atmos", "Prime Video", "5.1"]);
+        assert_eq!(tags("Movie 2020 720p WEBRip x264 AAC2.0•é"), ["720p", "WebRip", "2.0"]);
+        assert_eq!(tags("Camera.Max.Remuxed.v1.5.1.Version.2.0.1.mkv"), Vec::<String>::new());
+        let sized = p(json!({"infoHash":"ab","behaviorHints":{"videoSize":6_100_000_000i64}})).unwrap().tags();
+        assert_eq!(sized.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["Torrent", "SIZE 6.1 GB"]);
     }
 
     #[test]

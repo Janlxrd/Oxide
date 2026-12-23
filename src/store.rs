@@ -1,3 +1,4 @@
+use crate::collections::Collection;
 use crate::downloads::Download;
 use crate::addon::{Manifest, Meta, Video};
 use anyhow::Result;
@@ -94,6 +95,8 @@ pub struct State {
     pub autoplay_next: bool,
     pub allow_torrents: bool,
     pub rows: Vec<(String, bool, String)>,
+    pub hide_type: bool,
+    pub collections: Vec<Collection>,
     pub addons: Vec<Entry>,
     pub library: Vec<Meta>,
     pub library_added: HashSet<String>,

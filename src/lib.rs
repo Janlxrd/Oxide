@@ -1,4 +1,5 @@
 pub mod addon;
+pub mod collections;
 pub mod downloads;
 pub mod engine;
 pub mod images;

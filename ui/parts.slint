@@ -1,9 +1,10 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 
-export struct Poster { id: string, kind: string, title: string, note: string, over: string, tag: string, image: image, ready: bool, progress: float, watched: bool }
-export struct FeedRow { title: string, status: string, more: bool, wide: bool, loading: bool, items: [Poster] }
+export struct Poster { id: string, kind: string, title: string, note: string, over: string, tag: string, image: image, ready: bool, progress: float, watched: bool, w: float, h: float }
+export struct FeedRow { title: string, status: string, more: bool, wide: bool, loading: bool, tall: float, long: float, items: [Poster] }
 export struct Episode { id: string, label: string, title: string, overview: string, date: string, image: image, ready: bool, watched: bool, progress: float }
-export struct StreamRow { index: int, group: string, name: string, detail: string, note: string }
+export struct Tag { label: string, color: color }
+export struct StreamRow { index: int, group: string, name: string, detail: string, tags: [Tag], playing: bool }
 export struct DownloadRow { id: string, header: string, action: string, title: string, subtitle: string, note: string, failed: bool, active: bool, progress: float, button: string, wide: bool, image: image, ready: bool }
 export struct TrackRow { id: int, label: string, selected: bool }
 export struct AddonRow { name: string, detail: string, enabled: bool }
@@ -367,6 +368,27 @@ component Slide inherits Round {
     background: #1a1a1af0;
 }
 
+component FolderCard inherits Rectangle {
+    in property <Poster> data;
+    callback clicked;
+    property <float> grow: a.has-hover ? 1.03 : 1;
+    animate grow { duration: 150ms; easing: ease-out; }
+    width: data.w * Theme.u;
+    Rectangle {
+        width: root.width * grow;
+        height: data.h * Theme.u * grow;
+        x: (root.width - self.width) / 2;
+        y: (data.h * Theme.u - self.height) / 2;
+        border-radius: 12 * Theme.u;
+        clip: true;
+        background: Theme.raised;
+        if !data.ready : Text { text: data.over; color: Theme.dim; font-size: 30 * Theme.u; font-weight: 600; }
+        if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+    }
+    Text { y: data.h * Theme.u + 8 * Theme.u; x: 0; width: 100%; text: data.title; color: Theme.text; font-size: 15 * Theme.u; overflow: elide; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
 component FeedLine inherits Rectangle {
     in property <FeedRow> feed;
     in property <length> pad;
@@ -374,9 +396,9 @@ component FeedLine inherits Rectangle {
     callback more;
     property <length> step: feed.wide ? 366 * Theme.u : 186 * Theme.u;
     property <length> top: feed.wide ? 52 * Theme.u : 48 * Theme.u;
-    property <length> art: feed.wide ? 196 * Theme.u : 260 * Theme.u;
+    property <length> art: (feed.wide ? 196 : feed.tall > 0 ? feed.tall : 260) * Theme.u;
     property <length> least: min(0px, flick.width - flick.content-width);
-    height: feed.wide ? 266 * Theme.u : 374 * Theme.u;
+    height: (feed.wide ? 266 : feed.tall > 0 ? feed.tall + 100 : 374) * Theme.u;
     HorizontalLayout {
         x: pad;
         y: 0;
@@ -394,9 +416,17 @@ component FeedLine inherits Rectangle {
         y: top - 8 * Theme.u;
         height: parent.height - self.y;
         flick := Flickable {
-            interactive: false;
-            content-width: max(self.width, feed.items.length * step + pad + 20 * Theme.u);
-            for item[i] in feed.items : Rectangle {
+            content-width: max(self.width, (feed.tall > 0 ? feed.long * Theme.u : feed.items.length * step) + pad + 20 * Theme.u);
+            if feed.tall > 0 : HorizontalLayout {
+                x: pad;
+                y: 8 * Theme.u;
+                width: feed.long * Theme.u;
+                height: hover.height - 8 * Theme.u;
+                spacing: 10 * Theme.u;
+                alignment: start;
+                for item in feed.items : FolderCard { data: item; clicked => { root.open(item); } }
+            }
+            for item[i] in feed.tall > 0 ? [] : feed.items : Rectangle {
                 x: pad + i * step;
                 y: 8 * Theme.u;
                 width: step;
@@ -468,6 +498,8 @@ export component Feed inherits Rectangle {
     in property <[FeedRow]> rows;
     in property <length> pad: 32 * Theme.u;
     in property <length> head: 0px;
+    in property <int> top;
+    changed top => { list.content-y = 0; }
     in property <bool> has-hero;
     in property <Hero> hero;
     in property <image> first;
@@ -483,7 +515,7 @@ export component Feed inherits Rectangle {
     callback hero-open;
     callback hero-pick(int);
     out property <length> offset: list.content-y;
-    function report() { root.scrolled(floor((-list.content-y - head) / (374 * Theme.u)), ceil(list.visible-height / (374 * Theme.u))); }
+    function report() { root.scrolled(floor((-list.content-y - head) / Theme.u), ceil(list.visible-height / Theme.u)); }
     list := ListView {
         for row[i] in rows : Rectangle {
             width: list.visible-width;
@@ -509,6 +541,8 @@ export component Grid inherits ScrollView {
     in property <bool> more;
     in property <length> pad: 32 * Theme.u;
     in property <length> head;
+    in property <int> top;
+    changed top => { self.content-y = 0; }
     callback open(Poster);
     callback load-more;
     property <length> gap: 12 * Theme.u;
@@ -544,7 +578,7 @@ component SideItem inherits Rectangle {
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-export enum Page { home, search, library, settings, grid, downloads, details, streams, player }
+export enum Page { home, search, library, settings, grid, folder, downloads, details, streams, player }
 
 export component Sidebar inherits Rectangle {
     in property <Page> active;
@@ -580,5 +614,88 @@ export component Sidebar inherits Rectangle {
         s := SideItem { icon: @image-url("img/search.svg"); text: "Search"; wide: root.wide; active: root.active == Page.search; clicked => { root.nav(Page.search); } }
         l := SideItem { icon: @image-url("img/library.svg"); text: "Library"; wide: root.wide; active: root.active == Page.library; clicked => { root.nav(Page.library); } }
         g := SideItem { icon: @image-url("img/settings.svg"); text: "Settings"; wide: root.wide; active: root.active == Page.settings; clicked => { root.nav(Page.settings); } }
+    }
+}
+
+component TagChip inherits Rectangle {
+    in property <string> text;
+    width: t.preferred-width + 14 * Theme.u;
+    height: 22 * Theme.u;
+    border-radius: 5 * Theme.u;
+    t := Text { text: root.text; color: Theme.text; font-size: 11.5 * Theme.u; font-weight: 700; }
+}
+
+export component StreamList inherits Rectangle {
+    in property <[StreamRow]> streams;
+    in property <[string]> addons;
+    in property <int> addon;
+    in property <string> note;
+    in property <bool> busy;
+    callback pick(int);
+    callback pick-addon(int);
+    callback reload;
+    callback menu(int);
+    Round { x: 24 * Theme.u; y: 0; size: 38 * Theme.u; icon-size: 20 * Theme.u; background: #ffffff14; icon: @image-url("img/refresh.svg"); clicked => { root.reload(); } }
+    Flickable {
+        x: 74 * Theme.u;
+        y: 1 * Theme.u;
+        width: parent.width - self.x;
+        height: 36 * Theme.u;
+        content-width: max(self.width, tabs.preferred-width + 24 * Theme.u);
+        tabs := HorizontalLayout {
+            x: 0;
+            width: self.preferred-width;
+            spacing: 8 * Theme.u;
+            for n[i] in addons : Chip { text: n; active: i == addon; clicked => { root.pick-addon(i); } }
+        }
+    }
+    HorizontalLayout {
+        x: 24 * Theme.u;
+        y: 50 * Theme.u;
+        height: 22 * Theme.u;
+        spacing: 10 * Theme.u;
+        if busy : VerticalLayout { alignment: center; Spinner { width: 16 * Theme.u; } }
+        Text { text: note; color: Theme.dim; font-size: 13.5 * Theme.u; vertical-alignment: center; }
+    }
+    ListView {
+        y: 82 * Theme.u;
+        height: parent.height - self.y;
+        for s in streams : Rectangle {
+            width: parent.visible-width;
+            height: (s.group != "" ? 40 * Theme.u : 0px) + texts.preferred-height + 40 * Theme.u;
+            if s.group != "" : Text { x: 24 * Theme.u; y: 8 * Theme.u; text: s.group; color: Theme.text; font-size: 16 * Theme.u; font-weight: 700; }
+            Rectangle {
+                x: 24 * Theme.u;
+                y: s.group != "" ? 40 * Theme.u : 0px;
+                width: parent.width - 48 * Theme.u;
+                height: texts.preferred-height + 28 * Theme.u;
+                border-radius: 12 * Theme.u;
+                background: s.playing ? Theme.accent.with-alpha(0.28) : sa.has-hover ? #ffffff24 : #ffffff12;
+                texts := VerticalLayout {
+                    x: 16 * Theme.u;
+                    y: 14 * Theme.u;
+                    width: parent.width - 32 * Theme.u;
+                    height: self.preferred-height;
+                    spacing: 5 * Theme.u;
+                    HorizontalLayout {
+                        spacing: 10 * Theme.u;
+                        Text { horizontal-stretch: 1; text: s.name; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 700; wrap: word-wrap; }
+                        if s.playing : VerticalLayout { alignment: start; TagChip { text: "Playing"; background: Theme.accent; } }
+                    }
+                    if s.detail != "" : Text { text: s.detail; color: #b3b8bd; font-size: 12.5 * Theme.u; font-family: Theme.system; letter-spacing: 0.4 * Theme.u; line-height-factor: 1.18; wrap: word-wrap; }
+                    if s.tags.length > 0 : FlexboxLayout {
+                        flex-wrap: wrap;
+                        spacing: 5 * Theme.u;
+                        padding-top: 4 * Theme.u;
+                        for t in s.tags : TagChip { text: t.label; background: t.color; }
+                    }
+                }
+                sa := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { if !s.playing { root.pick(s.index); } }
+                    pointer-event(e) => { if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu(s.index); } }
+                }
+            }
+        }
     }
 }

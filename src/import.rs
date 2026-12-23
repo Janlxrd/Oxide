@@ -7,11 +7,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub struct Imported {
-    pub data: Pulled,
-    pub rows: Vec<(String, bool, String)>,
-}
-
 pub fn nuvio_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Nuvio")
 }
@@ -64,7 +59,7 @@ fn load(dir: &Path, file: &str, key: &str) -> Result<Option<String>> {
     Ok(parse_properties(&src).remove(key))
 }
 
-pub fn read(dir: &Path, profile: i64) -> Result<Imported> {
+pub fn read(dir: &Path, profile: i64) -> Result<Pulled> {
     let json = |file: &str, key: &str| -> Result<Value> {
         Ok(load(dir, file, &format!("{key}_{profile}"))?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null))
     };
@@ -123,7 +118,8 @@ pub fn read(dir: &Path, profile: i64) -> Result<Imported> {
     let mut rows: Vec<_> = list(&settings, "items").iter().filter_map(|r| Some((int(r, "order").unwrap_or(0), text(r, "key")?, flag(r, "enabled"), text(r, "customTitle").unwrap_or_default()))).collect();
     rows.sort_by_key(|r| r.0);
     let rows = rows.into_iter().map(|(_, key, on, title)| (key, on, title)).collect();
-    Ok(Imported { data: Pulled { addons, library, progress, watched }, rows })
+    let collections = Some(json("nuvio_collections", "collections")?).filter(Value::is_array).map(|c| crate::collections::parse(&c));
+    Ok(Pulled { addons, library, progress, watched, collections, rows, ..Pulled::default() })
 }
 
 #[cfg(test)]

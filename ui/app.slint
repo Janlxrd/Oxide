@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Wordmark, Poster, FeedRow, Episode, StreamRow, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { Wordmark, Poster, FeedRow, Episode, StreamRow, Tag, StreamList, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { Poster, FeedRow, Episode, StreamRow, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem }
+export { Poster, FeedRow, Episode, StreamRow, Tag, DownloadRow, TrackRow, AddonRow, Details, Hero, Page, Menu, MenuItem }
 
 component Big inherits Text {
     color: Theme.text;
@@ -263,6 +263,19 @@ export component App inherits Window {
     in property <[Poster]> grid;
     in property <string> grid-title;
     in property <bool> grid-more;
+    property <int> top;
+    in property <[FeedRow]> shelf;
+    in property <string> folder-title;
+    in property <bool> folder-rows;
+    in property <[string]> folder-tabs;
+    in property <int> folder-tab;
+    in property <string> folder-note;
+    in property <image> folder-cover;
+    in property <bool> folder-covered;
+    in property <bool> tmdb-saved;
+    callback pick-folder-tab(int);
+    callback open-shelf(int);
+    callback set-tmdb-key(string);
     in property <[FeedRow]> library;
     in property <int> library-sort;
     in property <Details> details;
@@ -311,6 +324,7 @@ export component App inherits Window {
     in property <bool> player-loading;
     in property <string> player-error;
     in property <bool> paused;
+    in property <string> player-synopsis;
     in property <float> position;
     in property <float> duration;
     in property <float> cached;
@@ -350,6 +364,7 @@ export component App inherits Window {
     callback download-button(string);
     callback download-action();
     callback answer-delete(bool);
+    callback show-sources();
     callback reload-streams;
     callback import-nuvio;
     callback sign-in(string, string);
@@ -390,7 +405,7 @@ export component App inherits Window {
     changed wh => { Theme.h = wh; }
     init => { Theme.w = self.width; Theme.h = self.height; }
 
-    property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid || page == Page.downloads;
+    property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid || page == Page.folder || page == Page.downloads;
     property <length> side: 68 * Theme.u;
 
     Timer { interval: 10s; running: page == Page.home && hero-count > 1; triggered => { root.hero-pick(mod(hero-index + 1, hero-count)); } }
@@ -404,6 +419,7 @@ export component App inherits Window {
         main := Feed {
             visible: page == Page.home && !empty;
             rows: home;
+            top: root.top;
             head: hero-count > 0 ? min(clamp(self.width * 0.56, 460 * Theme.u, 640 * Theme.u), root.height * 0.78) : 24 * Theme.u;
             has-hero: hero-count > 0;
             hero: root.hero;
@@ -454,12 +470,13 @@ export component App inherits Window {
                 height: parent.height - self.y;
                 clip: true;
                 if search-note != "" : Note { x: pad; y: 6 * Theme.u; font-size: 15 * Theme.u; text: search-note; }
-                Feed { y: search-note != "" ? 34 * Theme.u : 0px; height: parent.height - self.y; rows: results; open(p) => { root.open(p); } }
+                Feed { y: search-note != "" ? 34 * Theme.u : 0px; height: parent.height - self.y; rows: results; top: root.top; open(p) => { root.open(p); } }
             }
             if searched == "" : Grid {
                 y: 162 * Theme.u;
                 height: parent.height - self.y;
                 head: 140 * Theme.u;
+                top: root.top;
                 items: grid;
                 more: grid-more;
                 open(p) => { root.open(p); }
@@ -482,13 +499,37 @@ export component App inherits Window {
             Dropdown { x: 32 * Theme.u; y: 90 * Theme.u; options: ["Recently Added", "Title A-Z", "Newest Release", "Top Rated"]; current: library-sort; picked(i) => { root.sort-library(i); } }
             if library.length == 0 : Note { x: 32 * Theme.u; y: 146 * Theme.u; font-size: 15 * Theme.u; text: "Nothing saved yet. Press + on a movie or show to add it here."; }
             Round { x: parent.width - 80 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/download.svg"); tint: downloads-lit ? Theme.bright : Theme.text; clicked => { root.open-downloads(); } }
-            Feed { y: 136 * Theme.u; height: parent.height - self.y; rows: library; open(p) => { root.open(p); } more(i) => { root.library-more(i); } }
+            Feed { y: 136 * Theme.u; height: parent.height - self.y; rows: library; top: root.top; open(p) => { root.open(p); } more(i) => { root.library-more(i); } }
         }
 
         if page == Page.grid : Rectangle {
             Round { x: 28 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); clicked => { root.back(); } }
             Big { x: 92 * Theme.u; y: 34 * Theme.u; width: parent.width - 120 * Theme.u; text: grid-title; }
             Grid { y: 100 * Theme.u; height: parent.height - self.y; items: grid; more: grid-more; open(p) => { root.open(p); } load-more => { root.grid-load(); } }
+        }
+
+        if page == Page.folder : Rectangle {
+            property <length> top: folder-tabs.length > 0 ? 150 * Theme.u : 100 * Theme.u;
+            clip: true;
+            if folder-covered : Image { width: 100%; height: 100%; source: folder-cover; image-fit: cover; opacity: 0.72; }
+            if folder-covered : Rectangle { background: @linear-gradient(180deg, Theme.bg.with-alpha(0.5) 0%, Theme.bg.with-alpha(0.72) 42%, Theme.bg.with-alpha(0.88) 100%); }
+            Round { x: 28 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); clicked => { root.back(); } }
+            Big { x: 92 * Theme.u; y: 34 * Theme.u; width: parent.width - 120 * Theme.u; text: folder-title; }
+            if folder-tabs.length > 0 : Flickable {
+                y: 92 * Theme.u;
+                height: 40 * Theme.u;
+                content-width: max(self.width, lists.preferred-width);
+                lists := HorizontalLayout {
+                    padding-left: 32 * Theme.u;
+                    padding-right: 32 * Theme.u;
+                    spacing: 10 * Theme.u;
+                    alignment: start;
+                    for t[i] in folder-tabs : Chip { text: t; active: i == folder-tab; clicked => { root.pick-folder-tab(i); } }
+                }
+            }
+            if !folder-rows && folder-note != "" : Note { x: 32 * Theme.u; y: top; width: parent.width - 64 * Theme.u; font-size: 15 * Theme.u; text: folder-note; }
+            if !folder-rows : Grid { y: top; height: parent.height - self.y; items: grid; more: grid-more; open(p) => { root.open(p); } load-more => { root.grid-load(); } }
+            if folder-rows : Feed { y: top; height: parent.height - self.y; rows: shelf; open(p) => { root.open(p); } more(i) => { root.open-shelf(i); } }
         }
 
         if page == Page.downloads : Rectangle {
@@ -592,6 +633,14 @@ export component App inherits Window {
                             url := Field { placeholder: "Addon link"; accepted(t) => { root.add-addon(t); self.text = ""; } }
                             Mid { Btn { text: "Add"; primary: true; clicked => { root.add-addon(url.text); url.text = ""; } } }
                         }
+                        Panel {
+                            Setting {
+                                icon: @image-url("img/link.svg"); title: "TMDB API key"; last: true;
+                                detail: (tmdb-saved ? "Saved. " : "") + "Collections need this to show lists from TMDB. Oxide uses the TMDB API but is not endorsed or certified by TMDB.";
+                                Mid { key := Field { width: 220 * Theme.u; password: true; placeholder: tmdb-saved ? "Replace key" : "Paste your key"; accepted(t) => { root.set-tmdb-key(t); self.text = ""; } } }
+                                Mid { Btn { text: tmdb-saved && key.text == "" ? "Remove" : "Save"; enabled: tmdb-saved || key.text != ""; clicked => { root.set-tmdb-key(key.text); key.text = ""; } } }
+                            }
+                        }
                         if addons.length > 0 : Panel {
                             for a[i] in addons : Setting {
                                 icon: @image-url("img/link.svg"); title: a.name; detail: a.detail; last: i == addons.length - 1;
@@ -612,7 +661,7 @@ export component App inherits Window {
         name: profile-name;
         initial: profile-initial;
         tint: profile-color;
-        nav(p) => { root.nav(p); }
+        nav(p) => { if p == page { top += 1; } root.nav(p); }
     }
     if page == Page.home && hero-count > 0 : Round {
         x: parent.width - 78 * Theme.u;
@@ -685,7 +734,6 @@ export component App inherits Window {
                     property <length> step: 438 * Theme.u;
                     property <length> least: min(0px, eps.width - eps.content-width);
                     eps := Flickable {
-                        interactive: false;
                         content-width: episodes.length * step + 2 * pad;
                         property <int> start: episode-start;
                         changed start => { self.content-x = max(least, -start * step); }
@@ -723,81 +771,28 @@ export component App inherits Window {
             border-top-left-radius: 24 * Theme.u;
             border-bottom-left-radius: 24 * Theme.u;
             clip: true;
-            Round { x: 24 * Theme.u; y: 26 * Theme.u; size: 38 * Theme.u; icon-size: 20 * Theme.u; background: #ffffff14; icon: @image-url("img/refresh.svg"); clicked => { root.reload-streams(); } }
-            Flickable {
-                x: 74 * Theme.u;
-                y: 27 * Theme.u;
-                width: parent.width - self.x;
-                height: 36 * Theme.u;
-                content-width: max(self.width, tabs.preferred-width + 24 * Theme.u);
-                tabs := HorizontalLayout {
-                    x: 0;
-                    width: self.preferred-width;
-                    spacing: 8 * Theme.u;
-                    for n[i] in stream-addons : Chip { text: n; active: i == stream-addon; clicked => { root.pick-addon(i); } }
-                }
-            }
-            HorizontalLayout {
-                x: 24 * Theme.u;
-                y: 76 * Theme.u;
-                height: 22 * Theme.u;
-                spacing: 10 * Theme.u;
-                if streams-busy : Mid { Spinner { width: 16 * Theme.u; } }
-                Note { text: streams-note; vertical-alignment: center; }
-            }
-            ListView {
-                y: 108 * Theme.u;
+            StreamList {
+                y: 26 * Theme.u;
                 height: parent.height - self.y;
-                for s in streams : Rectangle {
-                    width: parent.visible-width;
-                    height: (s.group != "" ? 40 * Theme.u : 0px) + texts.preferred-height + 40 * Theme.u;
-                    if s.group != "" : Text { x: 24 * Theme.u; y: 8 * Theme.u; text: s.group; color: Theme.text; font-size: 16 * Theme.u; font-weight: 700; }
-                    Rectangle {
-                        x: 24 * Theme.u;
-                        y: s.group != "" ? 40 * Theme.u : 0px;
-                        width: parent.width - 48 * Theme.u;
-                        height: texts.preferred-height + 28 * Theme.u;
-                        border-radius: 12 * Theme.u;
-                        background: sa.has-hover ? #ffffff24 : #ffffff12;
-                        texts := VerticalLayout {
-                            x: 16 * Theme.u;
-                            y: 14 * Theme.u;
-                            width: parent.width - 32 * Theme.u;
-                            height: self.preferred-height;
-                            spacing: 5 * Theme.u;
-                            Text { text: s.name; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 700; wrap: word-wrap; }
-                            if s.detail != "" : Text { text: s.detail; color: #b3b8bd; font-size: 12.5 * Theme.u; font-family: Theme.system; letter-spacing: 0.4 * Theme.u; line-height-factor: 1.18; wrap: word-wrap; }
-                            if s.note != "" : HorizontalLayout {
-                                alignment: start;
-                                padding-top: 4 * Theme.u;
-                                Rectangle {
-                                    width: size.preferred-width + 14 * Theme.u;
-                                    height: 23 * Theme.u;
-                                    border-radius: 6 * Theme.u;
-                                    background: #ffffff1a;
-                                    size := Text { text: s.note; color: Theme.text; font-size: 11.5 * Theme.u; font-weight: 600; }
-                                }
-                            }
-                        }
-                        sa := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.pick-stream(s.index); }
-                            pointer-event(e) => {
-                                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                                    Menu.w = 0;
-                                    Menu.stream(s.index);
-                                }
-                            }
-                        }
-                    }
-                }
+                streams: root.streams;
+                addons: stream-addons;
+                addon: stream-addon;
+                note: streams-note;
+                busy: streams-busy;
+                pick(i) => { root.pick-stream(i); }
+                pick-addon(i) => { root.pick-addon(i); }
+                reload => { root.reload-streams(); }
+                menu(i) => { Menu.w = 0; Menu.stream(i); }
             }
         }
         Round { x: 32 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); background: #2a2526d1; clicked => { root.back(); } }
     }
 
     if page == Page.player : keys := FocusScope {
-        property <bool> shown: controls && !player-loading && player-error == "";
+        property <int> idle;
+        property <bool> resting: paused && idle >= 5 && panel == 0 && !player-loading && player-error == "";
+        property <bool> shown: controls && !resting && !player-loading && player-error == "";
+        Timer { interval: 1s; running: paused; triggered => { idle += 1; } }
         property <length> hp: 28 * Theme.u;
         init => { self.focus(); }
         key-pressed(e) => {
@@ -814,12 +809,12 @@ export component App inherits Window {
         }
         hide := Timer { interval: 3s; running: true; triggered => { if !paused && panel == 0 && player-error == "" { root.controls = false; } } }
         stage := TouchArea {
-            mouse-cursor: controls ? default : none;
+            mouse-cursor: controls && !resting ? default : none;
             property <length> mx: self.mouse-x;
             property <length> my: self.mouse-y;
-            changed mx => { root.controls = true; hide.running = false; hide.running = true; }
-            changed my => { root.controls = true; hide.running = false; hide.running = true; }
-            clicked => { root.toggle-pause(); }
+            changed mx => { idle = 0; root.controls = true; hide.running = false; hide.running = true; }
+            changed my => { idle = 0; root.controls = true; hide.running = false; hide.running = true; }
+            clicked => { idle = 0; root.toggle-pause(); }
             double-clicked => { full = !full; }
         }
         if player-loading || player-error != "" : Rectangle {
@@ -839,6 +834,28 @@ export component App inherits Window {
                 Text { text: "Playback error"; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; horizontal-alignment: center; }
                 HorizontalLayout { alignment: center; Text { width: min(keys.width - 80px, 640 * Theme.u); text: player-error; color: Theme.dim; font-size: 15 * Theme.u; wrap: word-wrap; horizontal-alignment: center; } }
                 HorizontalLayout { alignment: center; Btn { primary: true; text: "Pick another stream"; clicked => { root.back(); } } }
+            }
+        }
+        Rectangle {
+            opacity: resting ? 1 : 0;
+            visible: self.opacity > 0;
+            animate opacity { duration: 220ms; }
+            background: @linear-gradient(90deg, #000000d9 0%, #00000073 50%, #00000000 100%);
+            VerticalLayout {
+                x: hp;
+                width: (parent.width - 2 * hp) * 0.62;
+                y: parent.height - self.preferred-height - 120 * Theme.u;
+                height: self.preferred-height;
+                spacing: 12 * Theme.u;
+                Text { text: "You're watching"; color: #b8b8b8; font-size: 16 * Theme.u; }
+                if has-logo : HorizontalLayout { alignment: start; Image { source: logo; height: 96 * Theme.u; width: self.height * self.source.width / max(1, self.source.height); image-fit: contain; } }
+                if !has-logo : Text { text: player-title; color: Theme.text; font-size: 40 * Theme.u; font-weight: 800; overflow: elide; }
+                if player-episode != "" : Text { text: player-episode; color: Theme.text; font-size: 22 * Theme.u; font-weight: 600; overflow: elide; }
+                if player-synopsis != "" : Rectangle {
+                    height: min(about.preferred-height, 76 * Theme.u);
+                    clip: true;
+                    about := Text { y: 0; width: 100%; height: parent.height; text: player-synopsis; color: #d6d6d6; font-size: 17 * Theme.u; wrap: word-wrap; overflow: elide; vertical-alignment: TextVerticalAlignment.top; }
+                }
             }
         }
         Rectangle {
@@ -880,6 +897,7 @@ export component App inherits Window {
                 if has-next : Control { icon: @image-url("img/skip-next.svg"); clicked => { root.next-episode(); } }
                 Control { icon: @image-url("img/subs.svg"); clicked => { panel = 1; } }
                 Control { icon: @image-url("img/audio.svg"); clicked => { panel = 2; } }
+                Control { icon: @image-url("img/source.svg"); clicked => { root.show-sources(); panel = 3; } }
                 Rectangle { horizontal-stretch: 1; }
                 Control { icon: volume == 0 ? @image-url("img/volume-muted.svg") : @image-url("img/volume.svg"); clicked => { root.set-volume(volume == 0 ? 100 : 0); } }
                 Range { width: 150 * Theme.u; value: volume / 200; live: true; picked(v) => { root.set-volume(v * 200); } }
@@ -891,11 +909,35 @@ export component App inherits Window {
             y: 34 * Theme.u;
             height: 44 * Theme.u;
             spacing: 10 * Theme.u;
-            visible: controls && panel == 0;
+            visible: controls && panel == 0 && !resting;
             Round { size: 44 * Theme.u; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { full = !full; } }
             Round { size: 44 * Theme.u; icon: @image-url("img/close.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { root.back(); } }
         }
-        if panel != 0 : TouchArea {
+        if panel == 3 : TouchArea {
+            clicked => { panel = 0; }
+            Rectangle { background: #0000008a; }
+            TouchArea {
+                x: parent.width - self.width;
+                width: min(parent.width * 0.9, 560 * Theme.u);
+                Rectangle { background: #101010f2; border-top-left-radius: 24 * Theme.u; border-bottom-left-radius: 24 * Theme.u; }
+                Text { x: 24 * Theme.u; y: 24 * Theme.u; text: "Sources"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+                Round { x: parent.width - 62 * Theme.u; y: 18 * Theme.u; size: 38 * Theme.u; icon-size: 20 * Theme.u; background: #ffffff14; icon: @image-url("img/close.svg"); clicked => { panel = 0; } }
+                StreamList {
+                    y: 78 * Theme.u;
+                    height: parent.height - self.y;
+                    streams: root.streams;
+                    addons: stream-addons;
+                    addon: stream-addon;
+                    note: streams-note;
+                    busy: streams-busy;
+                    pick(i) => { root.pick-stream(i); }
+                    pick-addon(i) => { root.pick-addon(i); }
+                    reload => { root.reload-streams(); }
+                    menu(i) => { Menu.w = 0; Menu.stream(i); }
+                }
+            }
+        }
+        if panel == 1 || panel == 2 : TouchArea {
             clicked => { panel = 0; }
             Rectangle { background: #0000008a; }
             Rectangle {

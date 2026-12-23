@@ -29,7 +29,7 @@ fn keep_awake(on: bool) {
 pub struct Session {
     remote: Remote,
     serial: u64,
-    stream: Option<Stream>,
+    pub stream: Option<Stream>,
     pending: Option<Media>,
     snapshot: Snapshot,
     subtitles: Vec<Subtitle>,
@@ -192,6 +192,7 @@ impl Core {
         }
         self.ui.set_player_title(target.meta.name.as_str().into());
         self.ui.set_player_episode(target.episode().into());
+        self.show_synopsis(&target);
         self.ui.set_player_source(format!("{}  {}", stream.addon, stream.name.replace('\n', " ")).into());
         self.ui.set_player_error("".into());
         self.ui.set_player_loading(true);
@@ -373,6 +374,14 @@ impl Core {
         Some(Target { meta: t.meta.clone(), video: Some(next) })
     }
 
+    fn show_synopsis(&mut self, t: &Target) {
+        let full = self.known_meta(&t.meta.kind, &t.meta.id);
+        let about = |m: &nuvio::addon::Meta| m.description.clone().filter(|d| !d.trim().is_empty());
+        let video = t.video.as_ref().and_then(|v| v.overview.clone().or_else(|| full.as_ref()?.videos.iter().find(|x| x.id == v.id)?.overview.clone()));
+        let text = video.filter(|d| !d.trim().is_empty()).or_else(|| about(&t.meta)).or_else(|| full.as_deref().and_then(about));
+        self.ui.set_player_synopsis(text.unwrap_or_default().trim().into());
+    }
+
     pub fn next_episode(&mut self) {
         let (Some(next), Some(previous)) = (self.following(), self.player.as_ref().and_then(|s| s.stream.clone())) else { return };
         self.record_progress();
@@ -383,6 +392,7 @@ impl Core {
             s.remote.send(Command::Stop);
         }
         self.ui.set_player_episode(next.episode().into());
+        self.show_synopsis(&next);
         self.ui.set_player_loading(true);
         if let Some(id) = self.downloaded(&next) {
             return self.play_download(id);

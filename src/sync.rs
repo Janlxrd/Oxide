@@ -1,12 +1,30 @@
 use crate::json::{flag, int, list, text};
 use crate::store::{Change, Entry, Progress, watched_key};
 use crate::addon::Meta;
+use crate::collections::Collection;
 use anyhow::{Result, anyhow, bail};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 const OFFICIAL: &str = "https://api.nuvio.tv";
+
+fn home_rows(home: &Value) -> Vec<(String, bool, String)> {
+    let mut rows: Vec<_> = list(home, "items")
+        .iter()
+        .filter_map(|r| {
+            let key = if flag(r, "is_collection") {
+                format!("collection_{}", text(r, "collection_id")?)
+            } else {
+                format!("{}:{}:{}", text(r, "addon_id")?, text(r, "type")?, text(r, "catalog_id")?)
+            };
+            let on = r.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            Some((int(r, "order").unwrap_or(0), (key, on, text(r, "custom_title").unwrap_or_default())))
+        })
+        .collect();
+    rows.sort_by_key(|r| r.0);
+    rows.into_iter().map(|r| r.1).collect()
+}
 
 pub fn server() -> String {
     std::env::var("NUVIO_RS_SERVER").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| OFFICIAL.into())
@@ -27,6 +45,10 @@ pub struct Pulled {
     pub library: Vec<Meta>,
     pub progress: Vec<Progress>,
     pub watched: Vec<String>,
+    pub collections: Option<Vec<Collection>>,
+    pub rows: Vec<(String, bool, String)>,
+    pub show_type: Option<bool>,
+    pub tmdb_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -178,6 +200,12 @@ impl Account {
             self.pull_rpc("watch_progress", json!({"p_profile_id": id})),
             self.pages(|page| ("watched_items", json!({"p_profile_id": id, "p_page": page + 1, "p_page_size": 1000})), 1000),
         )?;
+        let (collections, home, keys) = tokio::join!(
+            self.pull_rpc("collections", json!({"p_profile_id": id})),
+            self.pull_rpc("home_catalog_settings", json!({"p_profile_id": id, "p_platform": "home_catalog_shared"})),
+            self.pull_rpc("provider_credentials", json!({"p_profile_id": id})),
+        );
+        let home = home.ok().and_then(|h| h.first()?.get("settings_json").cloned()).unwrap_or_default();
         let rows = json!({"rows": addons});
         Ok(Pulled {
             addons: list(&rows, "rows")
@@ -219,6 +247,10 @@ impl Account {
                 })
                 .collect(),
             watched: watched.iter().filter_map(|w| Some(watched_key(&text(w, "content_id")?, int(w, "season"), int(w, "episode")))).collect(),
+            collections: collections.ok().map(|c| c.first().and_then(|c| c.get("collections_json")).map(crate::collections::parse).unwrap_or_default()),
+            rows: home_rows(&home),
+            show_type: home.get("show_catalog_type").and_then(Value::as_bool),
+            tmdb_key: keys.ok().and_then(|k| k.iter().find(|k| text(k, "provider").is_some_and(|p| p.eq_ignore_ascii_case("tmdb"))).and_then(|k| text(k.get("credential_json")?, "api_key"))),
         })
     }
 

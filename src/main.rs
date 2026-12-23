@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 mod core;
+mod folder;
 mod offline;
 mod playback;
 
@@ -37,14 +38,18 @@ fn wire(ui: &App) {
     ui.on_back(|| with(Core::back));
     ui.on_open(|p| with(|c| c.open(&p.kind, &p.id, &p.title)));
     ui.on_more(|i| with(|c| c.open_grid(i as usize)));
-    ui.on_home_scrolled(|a, n| with(|c| c.home_visible(a.max(0) as usize, n.max(0) as usize)));
+    ui.on_home_scrolled(|a, n| with(|c| c.home_visible(a, n)));
     ui.on_hero_open(|| with(Core::open_hero));
     ui.on_hero_pick(|i| with(|c| c.show_hero(i as usize)));
     ui.on_discover(|k, l, g| with(|c| c.discover(k as usize, l as usize, g as usize)));
     ui.on_library_more(|i| with(|c| c.open_saved(i as usize)));
     ui.on_sort_library(|i| with(|c| c.sort_library(i)));
+    ui.on_show_sources(|| with(Core::show_sources));
     ui.on_reload_streams(|| with(Core::reload_streams));
     ui.on_grid_load(|| with(Core::load_grid));
+    ui.on_pick_folder_tab(|i| with(|c| c.pick_tab(i as usize)));
+    ui.on_open_shelf(|i| with(|c| c.open_shelf(i as usize)));
+    ui.on_set_tmdb_key(|k| with(|c| c.set_tmdb_key(&k)));
     ui.on_search(|q| with(|c| c.search(q.trim())));
     ui.on_play_details(|| with(Core::play_details));
     ui.on_toggle_library(|| with(Core::toggle_library));
