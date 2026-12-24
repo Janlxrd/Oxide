@@ -386,6 +386,13 @@ impl Core {
         }
     }
 
+    pub fn set_sub_size(&mut self, size: i64) {
+        self.change(|s| s.sub_size = size);
+        if let Some(s) = &self.player {
+            s.remote.send(Command::SubtitleSize(size));
+        }
+    }
+
     pub fn flush_media(&mut self) {
         let (volume, size, tunes) = (self.state.volume, self.state.sub_size, tune::settings(&self.state.tunes));
         self.show_tunes();

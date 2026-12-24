@@ -124,6 +124,8 @@ pub struct Home {
     pub poster: Option<usize>,
     pub corners: Option<usize>,
     pub landscape: bool,
+    pub style: usize,
+    pub sections: Vec<(String, bool)>,
     pub own_rows: bool,
 }
 
@@ -142,6 +144,7 @@ pub struct State {
     pub home: Home,
     pub theme: String,
     pub black: bool,
+    pub top_bar: bool,
     pub tray: bool,
     pub hide_type: bool,
     pub no_hover: bool,

@@ -81,8 +81,14 @@ export global Theme {
     in-out property <float> round: 12;
     out property <string> system: "Segoe UI";
     in-out property <color> bg: #0d0d0d;
-    out property <color> raised: #1a1a1a;
-    out property <color> card: #242424;
+    in-out property <bool> black;
+    in-out property <int> watching;
+    in-out property <float> base: 176;
+    out property <color> raised: black ? #0b0b0b : #1a1a1a;
+    out property <color> card: black ? #181818 : #242424;
+    out property <color> panel: black ? #000000 : #1b1b1b;
+    out property <color> button: black ? #1a1a1a : #2a2a2a;
+    out property <color> edge: black ? #ffffff24 : transparent;
     in-out property <color> accent: #d81b60;
     in-out property <color> bright: #ec407a;
     in-out property <color> on: #f5f7f8;
@@ -114,6 +120,34 @@ export component Icon inherits Image {
     image-fit: contain;
 }
 
+export component Art inherits Image {
+    in property <bool> fade;
+    property <float> p: 0;
+    animate p { duration: 240ms; easing: ease-out; }
+    init => { p = 1; }
+    width: 100%;
+    height: 100%;
+    image-fit: cover;
+    opacity: fade ? p : 1;
+}
+
+export component Fade inherits Rectangle {
+    in property <duration> time: 220ms;
+    out property <float> p: 0;
+    out property <length> rise: (1 - p) * 14 * Theme.u;
+    animate p { duration: time; easing: cubic-bezier(0.2, 0, 0, 1); }
+    init => { p = 1; }
+    opacity: p;
+}
+
+export component Sheet inherits Fade {
+    border-radius: 28 * Theme.u;
+    border-width: 1px;
+    border-color: Theme.edge;
+    background: Theme.panel;
+    transform-scale: 0.95 + 0.05 * self.p;
+}
+
 export component Spinner inherits Rectangle {
     width: 48 * Theme.u;
     height: self.width;
@@ -138,6 +172,8 @@ export component Round inherits Rectangle {
     border-radius: self.height / 2;
     background: a.has-hover ? hover : #0000008c;
     animate background { duration: 150ms; }
+    transform-scale: a.pressed ? 0.9 : 1;
+    animate transform-scale { duration: 130ms; easing: ease-out; }
     Icon { source: root.icon; size: root.icon-size; colorize: tint; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -161,7 +197,10 @@ export component Btn inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: self.height / 2;
     opacity: enabled ? 1 : 0.5;
-    background: primary ? (area.has-hover ? Theme.bright : Theme.accent) : (area.has-hover ? #383838 : #2a2a2a);
+    background: primary ? (area.has-hover ? Theme.bright : Theme.accent) : (area.has-hover ? #383838 : Theme.button);
+    animate background { duration: 150ms; }
+    transform-scale: area.pressed ? 0.96 : 1;
+    animate transform-scale { duration: 130ms; easing: ease-out; }
     label := Text { text: root.text; color: primary ? Theme.on : Theme.text; font-size: 14 * Theme.u; font-weight: 600; }
     area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -175,6 +214,8 @@ export component Pill inherits Rectangle {
     callback clicked;
     border-radius: self.height / 2;
     background: a.has-hover ? #ffffff : Theme.text;
+    transform-scale: a.pressed ? 0.97 : 1;
+    animate transform-scale { duration: 130ms; easing: ease-out; }
     HorizontalLayout {
         alignment: center;
         spacing: 8 * Theme.u;
@@ -192,7 +233,8 @@ export component Chip inherits Rectangle {
     height: 36 * Theme.u;
     width: t.preferred-width + 28 * Theme.u;
     border-radius: 14 * Theme.u;
-    background: active ? Theme.accent : a.has-hover ? #302a2c : #1c1819;
+    background: active ? Theme.accent : a.has-hover ? #302a2c : Theme.black ? #141414 : #1c1819;
+    animate background { duration: 160ms; }
     t := Text { text: root.text; color: active ? Theme.on : Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; }
     a := TouchArea {
         mouse-cursor: pointer;
@@ -210,11 +252,13 @@ export component SeasonCard inherits Rectangle {
     height: 240 * Theme.u;
     Rectangle {
         y: 0;
+        property <bool> waited;
+        init => { waited = !data.ready; }
         height: 210 * Theme.u;
         border-radius: 16 * Theme.u;
         clip: true;
         background: Theme.raised;
-        if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        if data.ready : Art { fade: waited; source: data.image; }
         if !data.ready : Text { width: parent.width - 24 * Theme.u; text: data.label; color: Theme.dim; font-size: 14 * Theme.u; font-weight: 600; wrap: word-wrap; horizontal-alignment: center; }
         Rectangle {
             border-radius: parent.border-radius;
@@ -239,6 +283,7 @@ export component Dropdown inherits Rectangle {
     horizontal-stretch: 0;
     border-radius: 12 * Theme.u;
     background: a.has-hover ? Theme.card : Theme.raised;
+    animate background { duration: 150ms; }
     t := Text { x: 12 * Theme.u; text: options[current]; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 600; }
     Icon { x: parent.width - 28 * Theme.u; size: 18 * Theme.u; source: @image-url("img/down.svg"); colorize: Theme.dim; }
     a := TouchArea { mouse-cursor: pointer; clicked => { menu.show(); } }
@@ -247,8 +292,10 @@ export component Dropdown inherits Rectangle {
         y: root.height + 6 * Theme.u;
         width: 260 * Theme.u;
         height: min(options.length * 40 * Theme.u + 12 * Theme.u, 360 * Theme.u);
-        Rectangle {
-            background: #1f1f1f;
+        Fade {
+            time: 160ms;
+            y: -self.rise / 2;
+            background: Theme.black ? #0b0b0b : #1f1f1f;
             border-radius: 14 * Theme.u;
             border-width: 1px;
             border-color: #ffffff1f;
@@ -378,6 +425,8 @@ export component PosterCard inherits Rectangle {
         }
     }
     Rectangle {
+        property <bool> waited;
+        init => { waited = !data.ready; }
         width: root.width * grow;
         height: art * grow;
         x: (root.width - self.width) / 2;
@@ -386,7 +435,7 @@ export component PosterCard inherits Rectangle {
         clip: true;
         background: Theme.raised;
         if !data.ready : Text { width: parent.width - 20 * Theme.u; text: data.title; color: #5d6165; font-size: 13 * Theme.u; wrap: word-wrap; horizontal-alignment: center; }
-        if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        if data.ready : Art { fade: waited; source: data.image; }
         if data.watched : Check { x: parent.width - self.width - 6 * Theme.u; y: 6 * Theme.u; }
     }
     Text { y: art + 6 * Theme.u + (grow - 1) * 80 * Theme.u; x: 0; width: 100%; text: data.title; color: Theme.text; font-size: 15 * Theme.u; font-weight: large ? 600 : 400; overflow: elide; }
@@ -408,15 +457,33 @@ export component PosterCard inherits Rectangle {
     }
 }
 
+component ResumeTouch inherits TouchArea {
+    in property <Poster> data;
+    in property <length> tall;
+    mouse-cursor: pointer;
+    pointer-event(e) => {
+        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+            Menu.x = root.absolute-position.x;
+            Menu.y = root.absolute-position.y;
+            Menu.w = root.width;
+            Menu.h = tall;
+            Menu.image = data.image; Menu.ready = data.ready;
+            Menu.resume(data);
+        }
+    }
+}
+
 component WideCard inherits Rectangle {
     in property <Poster> data;
     callback clicked;
+    property <bool> waited;
+    init => { waited = !data.ready; }
     width: 346 * Theme.u;
     height: 196 * Theme.u;
     border-radius: 12 * Theme.u;
     clip: true;
     background: Theme.raised;
-    if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+    if data.ready : Art { fade: waited; source: data.image; }
     Rectangle { background: @linear-gradient(180deg, #00000000 40%, #000000e0 100%); }
     if data.tag != "" : Rectangle {
         x: parent.width - self.width - 7 * Theme.u;
@@ -447,25 +514,107 @@ component WideCard inherits Rectangle {
         Rectangle { x: 0; width: parent.width * data.progress; background: Theme.accent; border-radius: self.height / 2; }
     }
     Rectangle { border-radius: 12 * Theme.u; border-width: a.has-hover ? 2px : 0px; border-color: Theme.bright; }
-    a := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-        pointer-event(e) => {
-            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                Menu.x = root.absolute-position.x;
-                Menu.y = root.absolute-position.y;
-                Menu.w = root.width;
-                Menu.h = root.height;
-                Menu.image = data.image; Menu.ready = data.ready;
-                Menu.resume(data);
-            }
+    a := ResumeTouch { data: root.data; tall: root.height; clicked => { root.clicked(); } }
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    width: tag.preferred-width + 14 * Theme.u;
+    height: 24 * Theme.u;
+    border-radius: 5 * Theme.u;
+    background: Theme.bg.with-alpha(0.816);
+    tag := Text { text: root.text; color: Theme.text; font-size: 11.5 * Theme.u; font-family: Theme.system; font-weight: 700; }
+}
+
+component Watched inherits Rectangle {
+    in property <float> value;
+    height: 4 * Theme.u;
+    border-radius: self.height / 2;
+    background: #ffffff1f;
+    Rectangle { x: 0; width: parent.width * value; background: Theme.accent; border-radius: self.height / 2; }
+}
+
+component StripCard inherits Rectangle {
+    in property <Poster> data;
+    callback clicked;
+    property <bool> waited;
+    init => { waited = !data.ready; }
+    width: 400 * Theme.u;
+    height: 160 * Theme.u;
+    border-radius: 12 * Theme.u;
+    clip: true;
+    background: Theme.panel;
+    Rectangle {
+        x: 0;
+        width: 107 * Theme.u;
+        background: Theme.raised;
+        if data.ready : Art { fade: waited; source: data.image; }
+    }
+    VerticalLayout {
+        x: 123 * Theme.u;
+        width: parent.width - self.x - 16 * Theme.u;
+        height: 100%;
+        padding-top: 16 * Theme.u;
+        padding-bottom: 16 * Theme.u;
+        spacing: 6 * Theme.u;
+        HorizontalLayout {
+            spacing: 10 * Theme.u;
+            Text { text: data.title; color: Theme.text; font-size: 18 * Theme.u; font-weight: 700; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+            if data.tag != "" && data.progress <= 0 : Badge { text: data.tag; background: Theme.card; }
+        }
+        if data.over != "" : Text { text: data.over; color: Theme.dim; font-size: 14 * Theme.u; font-weight: 600; }
+        if data.note != "" : Text { text: data.note; color: Theme.dim; font-size: 14 * Theme.u; overflow: elide; }
+        Rectangle { vertical-stretch: 1; }
+        if data.progress > 0 : Watched { value: data.progress; }
+        if data.progress > 0 : Text { text: data.tag; color: Theme.dim; font-size: 12 * Theme.u; font-weight: 600; }
+    }
+    Rectangle { border-radius: 12 * Theme.u; border-width: a.has-hover ? 2px : 1px; border-color: a.has-hover ? Theme.bright : #ffffff24; animate border-color { duration: 150ms; } }
+    a := ResumeTouch { data: root.data; tall: root.height; clicked => { root.clicked(); } }
+}
+
+component TallCard inherits Rectangle {
+    in property <Poster> data;
+    callback clicked;
+    property <length> art: self.width * 1.48;
+    property <float> grow: a.has-hover ? 1.045 : 1;
+    animate grow { duration: 150ms; easing: ease-out; }
+    height: art + 65 * Theme.u;
+    Rectangle {
+        property <bool> waited;
+        init => { waited = !data.ready; }
+        width: root.width * grow;
+        height: art * grow;
+        x: (root.width - self.width) / 2;
+        y: (art - self.height) / 2;
+        border-radius: Theme.round * Theme.u;
+        clip: true;
+        background: Theme.raised;
+        if !data.ready : Text { width: parent.width - 20 * Theme.u; text: data.title; color: #5d6165; font-size: 13 * Theme.u; wrap: word-wrap; horizontal-alignment: center; }
+        if data.ready : Art { fade: waited; source: data.image; }
+        if data.tag != "" : Badge { x: parent.width - self.width - 7 * Theme.u; y: 7 * Theme.u; text: data.tag; }
+        if data.progress > 0 : Rectangle {
+            x: 8 * Theme.u;
+            y: parent.height - self.height - 8 * Theme.u;
+            width: parent.width - 16 * Theme.u;
+            height: 14 * Theme.u;
+            border-radius: self.height / 2;
+            background: Theme.bg.with-alpha(0.85);
+            Watched { width: parent.width - 12 * Theme.u; value: data.progress; }
         }
     }
+    HorizontalLayout {
+        y: art + 6 * Theme.u + (grow - 1) * 80 * Theme.u;
+        height: 22 * Theme.u;
+        spacing: 6 * Theme.u;
+        Text { text: data.title; color: Theme.text; font-size: 15 * Theme.u; font-weight: 600; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+        if data.over != "" : Text { text: data.over; color: Theme.dim; font-size: 12 * Theme.u; font-weight: 600; vertical-alignment: center; }
+    }
+    a := ResumeTouch { data: root.data; tall: art; clicked => { root.clicked(); } }
 }
 
 component Slide inherits Round {
     size: 44 * Theme.u;
-    background: #1a1a1af0;
+    background: Theme.raised.with-alpha(0.94);
 }
 
 component FolderCard inherits Rectangle {
@@ -475,6 +624,8 @@ component FolderCard inherits Rectangle {
     animate grow { duration: 150ms; easing: ease-out; }
     width: data.w * Theme.u;
     Rectangle {
+        property <bool> waited;
+        init => { waited = !data.ready; }
         width: root.width * grow;
         height: data.h * Theme.u * grow;
         x: (root.width - self.width) / 2;
@@ -483,7 +634,7 @@ component FolderCard inherits Rectangle {
         clip: true;
         background: Theme.raised;
         if !data.ready : Text { text: data.over; color: Theme.dim; font-size: 30 * Theme.u; font-weight: 600; }
-        if data.ready : Image { width: 100%; height: 100%; source: data.image; image-fit: cover; }
+        if data.ready : Art { fade: waited; source: data.image; }
     }
     Text { y: data.h * Theme.u + 8 * Theme.u; x: 0; width: 100%; text: data.title; color: Theme.text; font-size: 15 * Theme.u; overflow: elide; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -497,11 +648,11 @@ export component FeedLine inherits Rectangle {
     callback open(Poster);
     callback resume(Poster);
     callback more;
-    property <length> step: (feed.wide ? 366 : Theme.poster + 10) * Theme.u;
+    property <length> step: (feed.wide ? (Theme.watching == 1 ? 412 : Theme.watching == 2 ? Theme.base + 10 : 366) : Theme.poster + 10) * Theme.u;
     property <length> top: feed.wide ? 52 * Theme.u : 48 * Theme.u;
-    property <length> art: (feed.wide ? 196 : feed.tall > 0 ? feed.tall : Theme.poster * Theme.tall) * Theme.u;
+    property <length> art: (feed.wide ? (Theme.watching == 1 ? 160 : Theme.watching == 2 ? Theme.base * 1.48 : 196) : feed.tall > 0 ? feed.tall : Theme.poster * Theme.tall) * Theme.u;
     property <length> least: min(0px, flick.width - flick.content-width);
-    height: (feed.wide ? 266 : feed.tall > 0 ? feed.tall + 100 : Theme.poster * Theme.tall + 113.5) * Theme.u;
+    height: (feed.wide ? (Theme.watching == 1 ? 230 : Theme.watching == 2 ? Theme.base * 1.48 + 105 : 266) : feed.tall > 0 ? feed.tall + 100 : Theme.poster * Theme.tall + 113.5) * Theme.u;
     HorizontalLayout {
         x: pad;
         y: 0;
@@ -512,7 +663,7 @@ export component FeedLine inherits Rectangle {
         Text { text: feed.status; color: Theme.dim; font-size: 13 * Theme.u; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
         if feed.more : VerticalLayout {
             alignment: center;
-            Round { size: 32 * Theme.u; icon-size: 18 * Theme.u; icon: @image-url("img/right.svg"); background: #1c1c1c; clicked => { root.more(); } }
+            Round { size: 32 * Theme.u; icon-size: 18 * Theme.u; icon: @image-url("img/right.svg"); background: Theme.raised; clicked => { root.more(); } }
         }
     }
     hover := TouchArea {
@@ -534,7 +685,9 @@ export component FeedLine inherits Rectangle {
                 y: 8 * Theme.u;
                 width: step;
                 height: hover.height - 8 * Theme.u;
-                if feed.wide : WideCard { x: 0; y: 0; data: item; clicked => { root.resume(item); } }
+                if feed.wide && Theme.watching == 0 : WideCard { x: 0; y: 0; data: item; clicked => { root.resume(item); } }
+                if feed.wide && Theme.watching == 1 : StripCard { x: 0; y: 0; data: item; clicked => { root.resume(item); } }
+                if feed.wide && Theme.watching == 2 : TallCard { x: 0; y: 0; width: Theme.base * Theme.u; data: item; clicked => { root.resume(item); } }
                 if !feed.wide : PosterCard { x: 0; y: 0; width: Theme.poster * Theme.u; data: item; clicked => { root.open(item); } }
             }
             if feed.loading && feed.items.length == 0 : Rectangle {
@@ -673,11 +826,9 @@ component SideItem inherits Rectangle {
         x: 15 * Theme.u;
         width: 38 * Theme.u;
         height: self.width;
-        border-radius: 14 * Theme.u;
-        background: active ? Theme.accent : transparent;
-        Icon { source: root.icon; size: 22 * Theme.u; colorize: active ? Theme.on : a.has-hover ? Theme.text : Theme.dim; }
+        Icon { source: root.icon; size: 22 * Theme.u; colorize: active ? Theme.on : a.has-hover ? Theme.text : Theme.dim; animate colorize { duration: 180ms; } }
     }
-    if wide : Text { x: 63 * Theme.u; text: root.text; color: active || a.has-hover ? Theme.text : Theme.dim; font-size: 16 * Theme.u; font-weight: 600; }
+    if wide : Text { property <float> p: 0; animate p { duration: 200ms; } init => { p = 1; } opacity: p; x: 63 * Theme.u; text: root.text; color: active || a.has-hover ? Theme.text : Theme.dim; font-size: 16 * Theme.u; font-weight: 600; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
@@ -689,6 +840,7 @@ export component Sidebar inherits Rectangle {
     in property <string> initial;
     in property <color> tint;
     callback nav(Page);
+    property <int> place: active == Page.home ? 0 : active == Page.search ? 1 : active == Page.library ? 2 : 3;
     property <bool> wide: back.has-hover || who.has-hover || h.over || s.over || l.over || g.over;
     width: wide ? 192 * Theme.u : 68 * Theme.u;
     background: Theme.bg;
@@ -711,12 +863,84 @@ export component Sidebar inherits Rectangle {
         }
         if wide : Text { x: 63 * Theme.u; text: name == "" ? "Sign in" : name; color: Theme.text; font-size: 15 * Theme.u; font-weight: 600; }
     }
+    Rectangle {
+        x: 15 * Theme.u;
+        y: root.height / 2 - 112 * Theme.u + place * 56 * Theme.u + 9 * Theme.u;
+        width: 38 * Theme.u;
+        height: self.width;
+        border-radius: 14 * Theme.u;
+        background: Theme.accent;
+        animate y { duration: 260ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    }
     VerticalLayout {
         alignment: center;
         h := SideItem { icon: @image-url("img/home.svg"); text: "Home"; wide: root.wide; active: root.active == Page.home; clicked => { root.nav(Page.home); } }
         s := SideItem { icon: @image-url("img/search.svg"); text: "Search"; wide: root.wide; active: root.active == Page.search; clicked => { root.nav(Page.search); } }
         l := SideItem { icon: @image-url("img/library.svg"); text: "Library"; wide: root.wide; active: root.active == Page.library; clicked => { root.nav(Page.library); } }
         g := SideItem { icon: @image-url("img/settings.svg"); text: "Settings"; wide: root.wide; active: root.active == Page.settings; clicked => { root.nav(Page.settings); } }
+    }
+}
+
+component TopItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <bool> active;
+    in property <float> open;
+    callback clicked;
+    width: (46 + 64 * open) * Theme.u;
+    clip: true;
+    Icon { x: 12 * Theme.u; source: root.icon; size: 22 * Theme.u; colorize: active ? Theme.on : a.has-hover ? Theme.text : Theme.dim; animate colorize { duration: 180ms; } }
+    Text { x: 42 * Theme.u; opacity: open; text: root.text; color: active ? Theme.on : a.has-hover ? Theme.text : Theme.dim; font-size: 14.5 * Theme.u; font-weight: 600; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component TopBar inherits Rectangle {
+    in property <Page> active;
+    in property <string> name;
+    in property <string> initial;
+    in property <color> tint;
+    in property <bool> small;
+    callback nav(Page);
+    property <int> place: active == Page.home ? 0 : active == Page.search ? 1 : active == Page.library ? 2 : 3;
+    property <float> open: small ? 0 : 1;
+    animate open { duration: 260ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    width: 54 * Theme.u + 4 * h.width;
+    height: 50 * Theme.u;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: #ffffff1a;
+    background: Theme.black ? #000000e6 : #161618e6;
+    TouchArea { }
+    Rectangle {
+        x: 46 * Theme.u + place * h.width;
+        width: h.width;
+        height: 42 * Theme.u;
+        border-radius: self.height / 2;
+        background: Theme.accent;
+        animate x { duration: 260ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    }
+    who := TouchArea {
+        x: 8 * Theme.u;
+        width: 34 * Theme.u;
+        height: self.width;
+        mouse-cursor: pointer;
+        clicked => { root.nav(Page.settings); }
+        if name == "" : Image { width: 30 * Theme.u; height: self.width; source: @image-url("img/icon.png"); }
+        if name != "" : Rectangle {
+            width: 30 * Theme.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: tint;
+            Text { text: initial; color: white; font-size: 14 * Theme.u; font-weight: 700; }
+        }
+    }
+    HorizontalLayout {
+        x: 46 * Theme.u;
+        width: 4 * h.width;
+        h := TopItem { icon: @image-url("img/home.svg"); text: "Home"; open: root.open; active: root.active == Page.home; clicked => { root.nav(Page.home); } }
+        s := TopItem { icon: @image-url("img/search.svg"); text: "Search"; open: root.open; active: root.active == Page.search; clicked => { root.nav(Page.search); } }
+        l := TopItem { icon: @image-url("img/library.svg"); text: "Library"; open: root.open; active: root.active == Page.library; clicked => { root.nav(Page.library); } }
+        g := TopItem { icon: @image-url("img/settings.svg"); text: "Settings"; open: root.open; active: root.active == Page.settings; clicked => { root.nav(Page.settings); } }
     }
 }
 
@@ -807,6 +1031,7 @@ export component StreamList inherits Rectangle {
 export component HoverCard inherits Rectangle {
     callback open(Poster);
     property <float> p: 0;
+    in property <length> least: 16 * Theme.u;
     property <int> departures: Hover.left;
     animate p { duration: closing.running ? 170ms : 260ms; easing: ease-out; }
     function close() { p = 0; closing.running = true; }
@@ -817,7 +1042,7 @@ export component HoverCard inherits Rectangle {
     width: 420 * Theme.u;
     height: art.height + body.preferred-height;
     x: clamp(Hover.x + (Hover.w - self.width) / 2, 16 * Theme.u, max(16 * Theme.u, Theme.w - self.width - 16 * Theme.u));
-    y: clamp(Hover.y - 24 * Theme.u, 16 * Theme.u, max(16 * Theme.u, Theme.h - self.height - 16 * Theme.u)) + (1 - p) * 20 * Theme.u;
+    y: clamp(Hover.y - 24 * Theme.u, root.least, max(root.least, Theme.h - self.height - 16 * Theme.u)) + (1 - p) * 20 * Theme.u;
     opacity: p;
     border-radius: 16 * Theme.u;
     border-width: 1px;
@@ -873,8 +1098,8 @@ export component HoverCard inherits Rectangle {
             HorizontalLayout {
                 spacing: 10 * Theme.u;
                 Btn { width: whole.width - 136 * Theme.u; primary: true; text: "View Details"; clicked => { Hover.shown = false; root.open(Hover.data); } }
-                Round { size: 40 * Theme.u; icon-size: 20 * Theme.u; background: #2a2a2a; icon: Hover.watched ? @image-url("img/check-circle.svg") : @image-url("img/check-circle-outline.svg"); clicked => { Hover.pick(1); } }
-                Round { size: 40 * Theme.u; icon-size: 20 * Theme.u; background: #2a2a2a; icon: Hover.saved ? @image-url("img/check.svg") : @image-url("img/add.svg"); clicked => { Hover.pick(0); } }
+                Round { size: 40 * Theme.u; icon-size: 20 * Theme.u; background: Theme.button; icon: Hover.watched ? @image-url("img/check-circle.svg") : @image-url("img/check-circle-outline.svg"); clicked => { Hover.pick(1); } }
+                Round { size: 40 * Theme.u; icon-size: 20 * Theme.u; background: Theme.button; icon: Hover.saved ? @image-url("img/check.svg") : @image-url("img/add.svg"); clicked => { Hover.pick(0); } }
             }
         }
     }

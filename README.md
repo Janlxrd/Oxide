@@ -20,6 +20,10 @@ Oxide has fewer features, which is part of the difference.
 
 - Home with Continue Watching and your addon catalogs, search, details, and library
 - Reorder, rename and hide the rows on Home, pick the lists for the banner, and set the poster size, shape and corners
+- Posters from a service like RPDB, with your own link. Titles it doesn't have keep their usual poster
+- Continue Watching as cards, wide cards or posters
+- Hide or reorder the sections on a title's page
+- A sidebar or a top bar
 - A calendar of new episodes for the shows you save or watch, and Windows notifications when an episode is out
 - Your Nuvio collections on Home. You can create, edit, reorder and delete them in Settings
 - Season posters on series pages, with a switch to a plain list

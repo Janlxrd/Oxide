@@ -1,5 +1,5 @@
 use crate::details::Stop;
-use crate::home::{CONTINUE, UPCOMING};
+use crate::home::{self, CONTINUE, UPCOMING};
 use crate::schedule::{short_date, today};
 use crate::screen::Before;
 use crate::sources::Picking;
@@ -177,6 +177,7 @@ pub struct Core {
     pub about: About,
     pub shown_about: (u64, About),
     pub about_rows: Feed,
+    pub poster_source: String,
     pub shows: Vec<Show>,
     pub checking: bool,
     pub month: i64,
@@ -435,6 +436,7 @@ impl Core {
             grid: Rc::new(VecModel::default()),
             grid_source: None,
             folder: folder::Opened::new(secret("tmdb_key")),
+            poster_source: secret("poster_source").unwrap_or_default(),
             shelf: feed(),
             grid_genre: None,
             library: feed(),
@@ -782,7 +784,8 @@ impl Core {
     pub fn cover(&self, m: &Meta, slot: Slot) {
         let wide = m.background.as_ref().filter(|_| self.state.home.landscape).map(|u| u.replace("/t/p/w1280/", "/t/p/w780/"));
         let size = if self.state.home.landscape { (480, 270) } else { POSTER };
-        self.first_image(wide.into_iter().chain(m.poster.clone()).collect(), size, slot);
+        let own = home::own_poster(&self.poster_source, &m.id, &m.kind, self.state.home.landscape);
+        self.first_image(own.into_iter().chain(wide).chain(m.poster.clone()).collect(), size, slot);
     }
 
     pub fn first_image(&self, urls: Vec<String>, size: (u32, u32), slot: Slot) {
@@ -1091,6 +1094,11 @@ impl Core {
         if key == CONTINUE || key == UPCOMING {
             let metas = line.metas.clone();
             for (n, m) in metas.into_iter().enumerate() {
+                if self.state.home.style == 2 {
+                    let own = home::own_poster(&self.poster_source, &m.id, &m.kind, false);
+                    self.first_image([own, m.poster, m.background].into_iter().flatten().collect(), POSTER, Slot::Feed(which, key.clone(), n));
+                    continue;
+                }
                 let usual = self.known_meta(&m.kind, &m.id).and_then(|k| k.background.clone());
                 self.first_image([m.background, usual, m.poster].into_iter().flatten().collect(), (480, 270), Slot::Feed(which, key.clone(), n));
             }
@@ -1580,7 +1588,8 @@ impl Core {
         self.ui.global::<Menu>().set_watched(watched);
         self.ui.global::<Menu>().set_saved(saved && self.ui.get_page() != Page::Library);
         let note = meta.release_info.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| kind_name(&meta.kind));
-        self.open_menu(&meta.name, &note, meta.poster.iter().cloned().collect(), false, self.title_choices(&meta).into());
+        let own = home::own_poster(&self.poster_source, &meta.id, &meta.kind, false);
+        self.open_menu(&meta.name, &note, own.into_iter().chain(meta.poster.clone()).collect(), false, self.title_choices(&meta).into());
     }
 
     pub fn continue_menu(&mut self, item: Poster) {
@@ -1599,7 +1608,10 @@ impl Core {
         self.ui.global::<Menu>().set_watched(false);
         self.ui.global::<Menu>().set_saved(false);
         let note: Vec<&str> = [item.over.as_str(), item.note.as_str()].into_iter().filter(|s| !s.is_empty()).collect();
-        self.open_menu(&item.title, &note.join(" • "), [shown.background, shown.poster].into_iter().flatten().collect(), true, choices);
+        let tall = self.state.home.style == 2;
+        let own = home::own_poster(&self.poster_source, &shown.id, &shown.kind, false).filter(|_| tall);
+        let art = if tall { [own, shown.poster, shown.background] } else { [shown.background, shown.poster, None] };
+        self.open_menu(&item.title, &note.join(" • "), art.into_iter().flatten().collect(), !tall, choices);
     }
 
     fn mark_choice(&self, meta: &Rc<Meta>, videos: Vec<Video>, icon: &'static str, what: &str) -> Choice {
@@ -2195,6 +2207,7 @@ impl Core {
 
     pub fn sign_out(&mut self) {
         self.set_tmdb_key("");
+        self.set_poster_source("");
         self.forget_login();
         self.ui.set_account_error("".into());
     }

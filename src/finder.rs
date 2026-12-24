@@ -7,6 +7,7 @@ const INDEX: &[(usize, &str, &str)] = &[
     (0, "Backups on this PC", "restore save"),
     (0, "Import from Nuvio on this PC", "copy"),
     (7, "Theme", "color accent appearance dark look custom"),
+    (7, "Navigation", "sidebar top bar menu"),
     (7, "Pure black background", "amoled oled dark theme"),
     (7, "Close to tray", "background minimize window exit quit"),
     (7, "Start with Windows", "startup autostart boot launch"),
@@ -43,8 +44,11 @@ const INDEX: &[(usize, &str, &str)] = &[
     (3, "Hide titles that aren't out yet", "unreleased upcoming"),
     (3, "Poster size", "card width big small"),
     (3, "Landscape posters", "wide backdrop card shape"),
+    (3, "Poster source", "rpdb ratings custom posters link"),
     (3, "Poster corners", "card radius round"),
     (3, "Show Continue Watching", "resume"),
+    (3, "Card style", "continue watching wide poster"),
+    (3, "Title pages", "sections order hide cast trailers details similar"),
     (3, "Order", "continue watching sort upcoming"),
     (3, "When you click a title", "continue watching play details resume"),
     (3, "Episodes that haven't aired", "continue watching upcoming next"),
@@ -109,7 +113,7 @@ mod tests {
         }
         assert!(seen > 30);
         for (_, title, _) in INDEX {
-            assert!(PAGES.contains(title) || ui.contains(&format!("title: \"{title}\"")) || rules.contains(&format!("\"{title}\"")), "{title} is gone");
+            assert!(PAGES.contains(title) || ui.contains(&format!("title: \"{title}\"")) || ui.contains(&format!("Labeled {{ text: \"{title}\"")) || rules.contains(&format!("\"{title}\"")), "{title} is gone");
         }
     }
 }

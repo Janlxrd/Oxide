@@ -34,7 +34,9 @@ impl Core {
         let picked = if s.theme.starts_with('#') { THEMES.len() } else { THEMES.iter().position(|t| t.0 == s.theme).unwrap_or(0) };
         self.ui.set_theme_picked(picked as i32);
         self.ui.set_theme_code(write(c.accent).into());
+        theme.set_black(s.black);
         self.ui.set_pure_black(s.black);
+        self.ui.set_top_nav(s.top_bar);
         self.ui.set_to_tray(s.tray);
         self.ui.set_with_windows(startup::with_windows());
     }
@@ -89,6 +91,7 @@ impl Core {
     fn set_general(&mut self, what: &str, on: bool) {
         match what {
             "black" => self.state.black = on,
+            "topbar" => self.state.top_bar = on,
             "tray" => {
                 self.state.tray = on;
                 self.show_tray();

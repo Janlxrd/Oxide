@@ -205,6 +205,8 @@ impl Mpv {
                 ("demuxer-max-back-bytes", "50MiB"),
                 ("demuxer-seekable-cache", "yes"),
                 ("sub-auto", "no"),
+                ("sub-font-size", "44"),
+                ("sub-ass-override", "scale"),
             ];
             for (k, v) in defaults.iter().chain(options) {
                 let (name, value) = (CString::new(*k)?, CString::new(*v)?);
@@ -342,7 +344,7 @@ impl Mpv {
                     }
                     Command::AddSubtitle(url, lang) => self.run(&["sub-add", &url, "select", &lang, &lang], false),
                     Command::SubtitleSize(size) => {
-                        self.set("sub-font-size", &size.to_string());
+                        self.set("sub-scale", &format!("{:.3}", size as f64 / 44.0));
                         Ok(())
                     }
                     Command::SubtitleTiming(delay, speed) => {

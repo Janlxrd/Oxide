@@ -86,6 +86,12 @@ fn wire(ui: &App) {
     ui.on_pick_folder_tab(|i| with(|c| c.pick_tab(i as usize)));
     ui.on_open_shelf(|i| with(|c| c.open_shelf(i as usize)));
     ui.on_set_tmdb_key(|k| with(|c| c.set_tmdb_key(&k)));
+    ui.on_set_poster_source(|link| {
+        let mut saved = false;
+        with(|c| saved = c.set_poster_source(&link));
+        saved
+    });
+    ui.on_edit_section(|what, i| with(|c| c.edit_section(&what, i as usize)));
     ui.on_search(|q| with(|c| c.search(q.trim())));
     ui.on_open_maker(|label, name| with(|c| c.open_maker(&label, &name)));
     ui.on_set_shuffle(|i| with(|c| c.set_shuffle(i)));
@@ -145,7 +151,7 @@ fn wire(ui: &App) {
     ui.on_set_torrents(|v| with(|c| c.change(|s| s.allow_torrents = v)));
     ui.on_answer_torrents(|v| with(|c| c.answer_torrents(v)));
     ui.on_set_langs(|a, s| with(|c| c.change(|st| (st.audio_lang, st.sub_lang) = (a.trim().to_lowercase(), s.trim().to_lowercase()))));
-    ui.on_set_sub_size(|v| with(|c| c.change(|s| s.sub_size = v as i64)));
+    ui.on_set_sub_size(|v| with(|c| c.set_sub_size(v as i64)));
     ui.on_toggle_pause(|| with(Core::toggle_pause));
     ui.on_seek(|t| with(|c| c.seek(t as f64)));
     ui.on_skip(|t| with(|c| c.skip(t as f64)));

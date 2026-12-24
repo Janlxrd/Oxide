@@ -3,7 +3,7 @@ use crate::{FeedRow, HomeLine, Poster, Theme, folder};
 use nuvio::addon::{Catalog, Manifest, Meta};
 use nuvio::calendar;
 use nuvio::collections::Collection;
-use nuvio::store::{Change, Progress};
+use nuvio::store::{Change, Progress, set_secret};
 use slint::{ComponentHandle, Model, ModelRc};
 use std::collections::{HashMap, HashSet};
 
@@ -12,6 +12,49 @@ pub const UPCOMING: &str = "upcoming";
 const BANNER_LISTS: usize = 2;
 const POSTERS: [f32; 4] = [146., 176., 206., 236.];
 const LANDSCAPE: f32 = 1.64;
+const SECTIONS: [(&str, &str); 6] = [("episodes", "Seasons and episodes"), ("cast", "Cast"), ("trailers", "Trailers"), ("details", "Details"), ("series", "Film series"), ("alike", "More like this")];
+const RATING_POSTERS: [&str; 4] = ["ratingposterdb.com", "aioratings.com", "top-posters.com", "btttr.cc"];
+
+pub fn own_poster(link: &str, id: &str, kind: &str, wide: bool) -> Option<String> {
+    if link.is_empty() || (wide && !link.contains("{shape}")) {
+        return None;
+    }
+    let (space, raw) = if id.starts_with("tt") { ("imdb", id) } else { id.split_once(':')? };
+    let kind = if kind == "movie" { "movie" } else { "series" };
+    let typed = if matches!(space, "tmdb" | "tvdb") { format!("{kind}-{raw}") } else { raw.to_string() };
+    if link.contains("{imdb_id}") && matches!(space, "tmdb" | "tvdb") && RATING_POSTERS.iter().any(|s| link.contains(s)) {
+        return own_poster(&link.replace("/imdb/", &format!("/{space}/")).replace("{imdb_id}", &typed), id, kind, wide);
+    }
+    let value = |name: &str| match name {
+        "id" => Some(id),
+        "id_type" => Some(space),
+        "typed_id" => Some(typed.as_str()),
+        "type" => Some(kind),
+        "shape" => Some(if wide { "landscape" } else { "poster" }),
+        _ => name.strip_suffix("_id").filter(|n| *n == space).map(|_| raw),
+    };
+    let mut out = String::new();
+    let mut rest = link;
+    while let Some((before, after)) = rest.split_once('{') {
+        let (names, end) = after.split_once('}')?;
+        let needed = names.strip_suffix('?');
+        out.push_str(before);
+        match names.trim_end_matches('?').split('|').find_map(value) {
+            Some(v) => out.push_str(v),
+            None if needed.is_some() => {}
+            None => return None,
+        }
+        rest = end;
+    }
+    Some(out + rest)
+}
+
+fn sections(saved: &[(String, bool)]) -> Vec<(&'static str, &'static str, bool)> {
+    let known = |key: &str| SECTIONS.iter().find(|s| s.0 == key);
+    let mut all: Vec<_> = saved.iter().filter_map(|(key, on)| known(key).map(|s| (s.0, s.1, *on))).collect();
+    all.extend(SECTIONS.iter().filter(|s| !saved.iter().any(|(key, _)| key == s.0)).map(|s| (s.0, s.1, true)));
+    all
+}
 const CORNERS: [f32; 5] = [0., 4., 8., 12., 18.];
 
 enum Source {
@@ -243,7 +286,11 @@ impl Core {
                 item.ready = true;
             }
         }
-        line.items.set_vec(items);
+        if line.items.row_count() == items.len() {
+            items.into_iter().enumerate().for_each(|(i, item)| line.items.set_row_data(i, item));
+        } else {
+            line.items.set_vec(items);
+        }
         line.metas = metas;
         if !same || !line.images {
             line.images = false;
@@ -291,6 +338,14 @@ impl Core {
         self.ui.set_poster_size(size as i32);
         self.ui.set_poster_corners(corners as i32);
         self.ui.set_landscape(h.landscape);
+        self.ui.set_poster_source_saved(!self.poster_source.is_empty());
+        self.ui.global::<Theme>().set_watching(h.style as i32);
+        self.ui.global::<Theme>().set_base(POSTERS[h.poster.unwrap_or(1).min(3)]);
+        let all = sections(&h.sections);
+        let lines: Vec<HomeLine> = all.iter().enumerate().map(|(i, s)| HomeLine { title: s.1.into(), on: s.2, up: i > 0, down: i + 1 < all.len(), ..Default::default() }).collect();
+        self.ui.set_section_lines(ModelRc::from(lines.as_slice()));
+        let shown: Vec<slint::SharedString> = all.iter().filter(|s| s.2).map(|s| s.0.into()).collect();
+        self.ui.set_sections(ModelRc::from(shown.as_slice()));
         let (wide, tall) = self.poster_size();
         self.ui.global::<Theme>().set_poster(wide);
         self.ui.global::<Theme>().set_tall(tall / wide);
@@ -392,6 +447,7 @@ impl Core {
             "poster" => h.poster = Some(n),
             "corners" => h.corners = Some(n),
             "landscape" => h.landscape = on,
+            "style" => h.style = value as usize,
             "notify" => h.notify = on,
             "kind" => {
                 self.state.hide_type = !on;
@@ -414,13 +470,23 @@ impl Core {
             "banner" => self.pick_heroes(),
             "notify" => self.announce(),
             "landscape" => self.redraw_covers(),
+            "style" => {
+                for line in self.home.lines.iter_mut().filter(|l| l.key == CONTINUE || l.key == UPCOMING) {
+                    line.metas.clear();
+                }
+                self.refresh_continue();
+            }
             _ => self.refresh_continue(),
         }
     }
 
     pub fn row_height(&self, row: &FeedRow) -> f32 {
         if row.wide {
-            266.0
+            match self.state.home.style {
+                1 => 230.0,
+                2 => POSTERS[self.state.home.poster.unwrap_or(1).min(3)] * 1.48 + 105.0,
+                _ => 266.0,
+            }
         } else if row.tall > 0.0 {
             row.tall + 100.0
         } else {
@@ -431,6 +497,37 @@ impl Core {
     fn poster_size(&self) -> (f32, f32) {
         let wide = POSTERS[self.state.home.poster.unwrap_or(1).min(3)];
         if self.state.home.landscape { (wide * LANDSCAPE, wide * LANDSCAPE * 0.5625) } else { (wide, wide * 1.48) }
+    }
+
+    pub fn edit_section(&mut self, action: &str, i: usize) {
+        let mut all = sections(&self.state.home.sections);
+        match action {
+            "up" => all.swap(i, i - 1),
+            "down" => all.swap(i, i + 1),
+            _ => all[i].2 = !all[i].2,
+        }
+        self.state.home.sections = all.into_iter().map(|s| (s.0.to_string(), s.2)).collect();
+        self.save();
+        self.show_home_settings();
+    }
+
+    pub fn set_poster_source(&mut self, link: &str) -> bool {
+        let link = link.trim().replace("%7B", "{").replace("%7D", "}").replace("%7C", "|");
+        if link == self.poster_source {
+            return true;
+        }
+        if !link.is_empty() && (!link.starts_with("http") || !link.contains('{')) {
+            self.toast("The link needs a part like {imdb_id} where the title goes.");
+            return false;
+        }
+        if let Err(e) = set_secret("poster_source", Some(link.as_str()).filter(|l| !l.is_empty())) {
+            self.toast(format!("Couldn't save the link: {e}"));
+            return false;
+        }
+        self.poster_source = link;
+        self.show_home_settings();
+        self.redraw_covers();
+        true
     }
 
     fn redraw_covers(&mut self) {
@@ -448,5 +545,30 @@ impl Core {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poster_links() {
+        let rpdb = "https://api.ratingposterdb.com/k/imdb/poster-default/{imdb_id}.jpg";
+        assert_eq!(own_poster(rpdb, "tt1", "movie", false).unwrap(), "https://api.ratingposterdb.com/k/imdb/poster-default/tt1.jpg");
+        assert_eq!(own_poster(rpdb, "tmdb:7", "series", false).unwrap(), "https://api.ratingposterdb.com/k/tmdb/poster-default/series-7.jpg");
+        assert_eq!(own_poster(rpdb, "kitsu:7", "series", false), None);
+        assert_eq!(own_poster(rpdb, "tt1", "movie", true), None);
+        assert_eq!(own_poster("", "tt1", "movie", false), None);
+        assert_eq!(own_poster("https://x/{type}/{imdb_id|kitsu_id}/{shape}?t={tmdb_id?}", "kitsu:7", "series", true).unwrap(), "https://x/series/7/landscape?t=");
+        assert_eq!(own_poster("https://x/{tmdb_id}", "tt1", "movie", false), None);
+        assert_eq!(own_poster("https://x/{id}", "plain", "movie", false), None);
+    }
+
+    #[test]
+    fn section_order() {
+        let saved = [("alike".to_string(), true), ("gone".to_string(), true), ("cast".to_string(), false)];
+        let keys: Vec<_> = sections(&saved).iter().map(|s| (s.0, s.2)).collect();
+        assert_eq!(keys, [("alike", true), ("cast", false), ("episodes", true), ("trailers", true), ("details", true), ("series", true)]);
     }
 }
