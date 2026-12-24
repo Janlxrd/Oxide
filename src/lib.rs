@@ -13,6 +13,7 @@ pub mod json;
 pub mod outside;
 pub mod pick;
 pub mod player;
+pub mod ratings;
 pub mod seasons;
 pub mod startup;
 pub mod store;

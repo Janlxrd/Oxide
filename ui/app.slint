@@ -1,8 +1,8 @@
 import { ListView, ScrollView } from "std-widgets.slint";
-import { SettingHit, ThemeColor, Find, Wordmark, Art, Fade, Sheet, TopBar, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
+import { SettingHit, ThemeColor, Find, Wordmark, Art, Fade, Sheet, TopBar, TopShade, TitleBar, Poster, FeedRow, Episode, Season, SeasonCard, StreamRow, Tag, StreamList, HoverCard, Hover, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, RatingRow, PersonView, FeedLine, Hero, Page, Theme, Icon, Spinner, Round, Btn, Pill, Chip, Dropdown, Field, Toggle, Range, Imdb, Feed, Grid, Sidebar, Menu, MenuItem } from "parts.slint";
 import { ActionMenu } from "menu.slint";
 
-export { SettingHit, ThemeColor, Find, Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, PersonView, Hero, Page, Menu, MenuItem, Hover, Theme }
+export { SettingHit, ThemeColor, Find, Poster, FeedRow, Episode, Season, StreamRow, Tag, DownloadRow, TrackRow, TuneRow, Pick, PickRow, DebridRow, CollectionRow, CollectionForm, HomeLine, DayCell, AirRow, AddonRow, ProviderForm, Details, CastRow, TrailerRow, FactRow, RatingRow, PersonView, Hero, Page, Menu, MenuItem, Hover, Theme }
 
 component Big inherits Text {
     color: Theme.text;
@@ -59,7 +59,7 @@ component EpisodeCard inherits Rectangle {
         if data.date != "" : Text { text: data.date; color: #b3b8bd; font-size: 12 * Theme.u; font-family: Theme.system; font-weight: 600; letter-spacing: 0.5 * Theme.u; }
     }
     if data.progress > 0 : Rectangle { y: parent.height - 4 * Theme.u; height: 4 * Theme.u; background: #ffffff1f; Rectangle { x: 0; width: parent.width * data.progress; background: Theme.accent; } }
-    Rectangle { border-radius: 12 * Theme.u; border-width: a.has-hover ? 2px : 0px; border-color: Theme.bright; }
+    Rectangle { border-radius: 12 * Theme.u; border-width: 2px; border-color: Theme.bright; opacity: a.has-hover ? 1 : 0; animate opacity { duration: 180ms; easing: ease-out; } }
     a := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -686,6 +686,9 @@ export component App inherits Window {
     in property <image> folder-cover;
     in property <bool> folder-covered;
     in property <bool> tmdb-saved;
+    in property <bool> ratings-saved;
+    in property <[RatingRow]> ratings;
+    callback set-ratings-key(string);
     callback pick-folder-tab(int);
     callback open-shelf(int);
     callback set-tmdb-key(string);
@@ -882,7 +885,7 @@ export component App inherits Window {
     in property <float> update-progress;
     property <bool> notes-open;
     property <bool> update-hidden;
-    property <length> bar: update-title != "" && !update-hidden ? 68 * Theme.u : 0px;
+    property <length> bar: update-title != "" && !update-hidden ? 68 * Theme.u + 32px : 0px;
     in property <[TuneRow]> tunes;
     in property <[TrackRow]> chapters;
     in property <bool> sync-subs;
@@ -1010,7 +1013,16 @@ export component App inherits Window {
     property <bool> browsing: page == Page.home || page == Page.search || page == Page.library || page == Page.settings || page == Page.grid || page == Page.folder || page == Page.downloads || page == Page.calendar;
     in property <bool> top-nav;
     property <length> side: top-nav ? 0px : 68 * Theme.u;
-    property <length> under: top-nav && !(page == Page.home && hero-count > 0) ? 66 * Theme.u : 0px;
+    property <length> under: page == Page.home && hero-count > 0 ? 0px : top-nav ? 66 * Theme.u : 14 * Theme.u;
+    in property <bool> zoomed;
+    in property <bool> maximize-over;
+    property <length> nav-width;
+    out property <length> caption-from: browsing && top-nav ? (self.width - nav-width) / 2 : 0px;
+    out property <length> caption-to: browsing && top-nav ? (self.width + nav-width) / 2 : 0px;
+    callback caption-changed;
+    callback window-command(string);
+    changed caption-from => { root.caption-changed(); }
+    changed caption-to => { root.caption-changed(); }
 
     Timer { interval: 10s; running: page == Page.home && hero-count > 1; triggered => { root.hero-pick(mod(hero-index + 1, hero-count)); } }
 
@@ -1022,6 +1034,7 @@ export component App inherits Window {
         Rectangle { x: 0; width: parent.width * update-progress; background: Theme.accent; animate width { duration: 180ms; } }
         Rectangle { y: parent.height - 1px; height: 1px; background: #ffffff1f; }
         HorizontalLayout {
+            padding-top: 32px;
             padding-left: 28 * Theme.u;
             padding-right: 18 * Theme.u;
             spacing: 14 * Theme.u;
@@ -1626,10 +1639,16 @@ export component App inherits Window {
                         }
                         Panel {
                             Setting {
-                                icon: @image-url("img/link.svg"); title: "TMDB API key"; last: true;
+                                icon: @image-url("img/link.svg"); title: "TMDB API key";
                                 detail: (tmdb-saved ? "Saved. " : "") + "Collections need this to show lists from TMDB. Without it, season posters come from TVmaze. Oxide uses the TMDB API but is not endorsed or certified by TMDB.";
                                 Mid { key := Field { width: 220 * Theme.u; password: true; placeholder: tmdb-saved ? "Replace key" : "Paste your key"; accepted(t) => { root.set-tmdb-key(t); self.text = ""; } } }
                                 Mid { Btn { text: tmdb-saved && key.text == "" ? "Remove" : "Save"; enabled: tmdb-saved || key.text != ""; clicked => { root.set-tmdb-key(key.text); key.text = ""; } } }
+                            }
+                            Setting {
+                                icon: @image-url("img/link.svg"); title: "MDBList API key"; last: true;
+                                detail: (ratings-saved ? "Saved. " : "") + "Shows ratings from Rotten Tomatoes, Metacritic, Letterboxd and others on title pages.";
+                                Mid { ratings-key := Field { width: 220 * Theme.u; password: true; placeholder: ratings-saved ? "Replace key" : "Paste your key"; accepted(t) => { root.set-ratings-key(t); self.text = ""; } } }
+                                Mid { Btn { text: ratings-saved && ratings-key.text == "" ? "Remove" : "Save"; enabled: ratings-saved || ratings-key.text != ""; clicked => { root.set-ratings-key(ratings-key.text); ratings-key.text = ""; } } }
                             }
                         }
                         if addons.length > 0 : Panel {
@@ -1646,7 +1665,10 @@ export component App inherits Window {
         }
     }
 
+    if browsing : TopShade { y: bar; opacity: under > 0px ? 1 : clamp(-main.offset / 80px, 0, 1); }
     if browsing && top-nav : TopBar {
+        init => { nav-width = self.width; }
+        changed width => { nav-width = self.width; }
         y: bar + 12 * Theme.u;
         active: section;
         name: profile-name;
@@ -1667,17 +1689,18 @@ export component App inherits Window {
     }
     if page == Page.home && hero-count > 0 : Round {
         x: parent.width - 78 * Theme.u;
-        y: bar + 30 * Theme.u + main.offset;
+        y: bar + 46 * Theme.u + main.offset;
         icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg");
         clicked => { full = !full; }
     }
 
     if page == Page.details || page == Page.streams : Rectangle {
         background: Theme.bg;
-        if page == Page.streams ? has-scene : has-backdrop : Art { fade: true; source: page == Page.streams ? scene : backdrop; }
+        if page == Page.streams ? has-scene : has-backdrop : Art { fade: true; settle: true; source: page == Page.streams ? scene : backdrop; }
     }
 
-    if page == Page.details : Fade {
+    if page == Page.details : arrive := Fade {
+        time: 420ms;
         Rectangle { background: @linear-gradient(90deg, Theme.bg 0%, Theme.bg.with-alpha(0.961) 12%, Theme.bg.with-alpha(0.753) 34%, Theme.bg.with-alpha(0.349) 62%, Theme.bg.with-alpha(0.18) 86%, Theme.bg.with-alpha(0.122) 100%); }
         Rectangle { background: @linear-gradient(180deg, Theme.bg.with-alpha(0.122) 0%, Theme.bg.with-alpha(0.122) 55%, Theme.bg.with-alpha(0.816) 100%); }
         Rectangle { background: Theme.bg; opacity: clamp(-page-scroll.content-y / (root.height * 0.7), 0, 0.8); }
@@ -1691,7 +1714,7 @@ export component App inherits Window {
             content-height: max(self.visible-height, top + rest.preferred-height + 40 * Theme.u);
             VerticalLayout {
                 x: pad;
-                y: 0;
+                y: arrive.rise * 2;
                 width: min(parent.visible-width - 2 * pad, 700 * Theme.u);
                 height: top - 30 * Theme.u;
                 alignment: end;
@@ -1703,6 +1726,19 @@ export component App inherits Window {
                     spacing: 16 * Theme.u;
                     Text { text: details.facts; color: Theme.text; font-size: 17 * Theme.u; font-family: Theme.system; font-weight: 700; vertical-alignment: center; }
                     if details.rating != "" : Imdb { rating: details.rating; size: 15 * Theme.u; font: Theme.system; }
+                }
+                if ratings.length > 0 : Fade {
+                    height: 22 * Theme.u;
+                    HorizontalLayout {
+                        x: 0;
+                        width: self.preferred-width;
+                        spacing: 20 * Theme.u;
+                        for r in ratings : HorizontalLayout {
+                            spacing: 6 * Theme.u;
+                            Text { text: r.name; color: Theme.dim; font-size: 14 * Theme.u; font-weight: 600; vertical-alignment: center; }
+                            Text { text: r.value; color: r.tint; font-size: 15 * Theme.u; font-weight: 700; vertical-alignment: center; }
+                        }
+                    }
                 }
                 if details.genres != "" : Text { text: details.genres; color: #b9bec3; font-size: 15 * Theme.u; font-weight: 600; overflow: elide; }
                 if details.description != "" : Text { text: details.description; color: Theme.text; font-size: 17 * Theme.u; line-height-factor: 1.2; wrap: word-wrap; overflow: elide; height: min(self.preferred-height, 172 * Theme.u); }
@@ -1823,11 +1859,12 @@ export component App inherits Window {
                 if !tmdb-saved && !details.loading : HorizontalLayout { padding-left: pad; Note { text: "Add a TMDB key in Settings, under Addons, for cast pages and similar titles."; } }
             }
         }
+        TopShade { opacity: clamp(-page-scroll.content-y / 80px, 0, 1); }
         Round { x: 32 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); background: #2a2526d1; clicked => { root.back(); } }
         Round { x: parent.width - 80 * Theme.u; y: 30 * Theme.u; background: #2a2526d1; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); clicked => { full = !full; } }
     }
 
-    if page == Page.person : ScrollView {
+    if page == Page.person : person-scroll := ScrollView {
         property <length> pad: 48 * Theme.u;
         property <string> shown: person.name;
         changed shown => { self.content-y = 0; }
@@ -1856,10 +1893,12 @@ export component App inherits Window {
             }
             for r in person-rows : FeedLine { pad: pad; feed: r; title-size: 28 * Theme.u; title-weight: 700; open(p) => { root.open(p); } }
         }
+        TopShade { y: -person-scroll.content-y; opacity: clamp(-person-scroll.content-y / 80px, 0, 1); }
         Round { x: 32 * Theme.u; y: 30 * Theme.u; icon: @image-url("img/back.svg"); background: #2a2526d1; clicked => { root.back(); } }
     }
 
-    if page == Page.streams : Fade {
+    if page == Page.streams : slide := Fade {
+        time: 420ms;
         property <length> panel-x: self.width * 0.485;
         Rectangle { background: Theme.bg.with-alpha(0.549); }
         VerticalLayout {
@@ -1872,7 +1911,7 @@ export component App inherits Window {
             if streams-title != "" : Text { text: streams-title; color: Theme.text; font-size: 18 * Theme.u; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
         }
         Rectangle {
-            x: panel-x;
+            x: panel-x + slide.rise * 5;
             width: parent.width - panel-x;
             background: Theme.black ? #000000d9 : #101010d9;
             border-top-left-radius: 24 * Theme.u;
@@ -1978,16 +2017,18 @@ export component App inherits Window {
             }
         }
         Rectangle {
+            property <length> drop: shown ? 0px : 16 * Theme.u;
+            animate drop { duration: 260ms; easing: cubic-bezier(0.2, 0, 0, 1); }
             opacity: shown ? 1 : 0;
             visible: self.opacity > 0;
-            animate opacity { duration: 160ms; }
+            animate opacity { duration: 200ms; }
             Rectangle { y: 0; height: 160 * Theme.u; background: @linear-gradient(180deg, #000000b3 0%, #00000000 100%); }
             Rectangle { y: parent.height - 260 * Theme.u; height: 260 * Theme.u; background: @linear-gradient(180deg, #00000000 0%, #000000cc 100%); }
             TouchArea { y: parent.height - 78 * Theme.u; height: 78 * Theme.u; }
             VerticalLayout {
                 x: hp;
                 width: parent.width - 2 * hp;
-                y: parent.height - 78 * Theme.u - self.preferred-height - 20 * Theme.u;
+                y: parent.height - 78 * Theme.u - self.preferred-height - 20 * Theme.u + drop;
                 height: self.preferred-height;
                 spacing: 4 * Theme.u;
                 visible: panel == 0;
@@ -1997,7 +2038,7 @@ export component App inherits Window {
             }
             Range {
                 x: hp;
-                y: parent.height - 92 * Theme.u;
+                y: parent.height - 92 * Theme.u + drop;
                 width: parent.width - 2 * hp;
                 height: 24 * Theme.u;
                 thick: 8 * Theme.u;
@@ -2007,7 +2048,7 @@ export component App inherits Window {
             }
             HorizontalLayout {
                 x: hp - 10 * Theme.u;
-                y: parent.height - 64 * Theme.u;
+                y: parent.height - 64 * Theme.u + drop;
                 width: parent.width - 2 * hp + 10 * Theme.u;
                 height: 48 * Theme.u;
                 spacing: 8 * Theme.u;
@@ -2028,7 +2069,7 @@ export component App inherits Window {
         }
         HorizontalLayout {
             x: parent.width - self.preferred-width - 38 * Theme.u;
-            y: 34 * Theme.u;
+            y: 44 * Theme.u;
             height: 44 * Theme.u;
             spacing: 10 * Theme.u;
             visible: controls && panel == 0 && !resting && !pip;
@@ -2036,8 +2077,9 @@ export component App inherits Window {
             Round { size: 44 * Theme.u; icon: full ? @image-url("img/fullscreen-exit.svg") : @image-url("img/fullscreen.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { full = !full; } }
             Round { size: 44 * Theme.u; icon: @image-url("img/close.svg"); icon-size: 22 * Theme.u; background: #00000059; clicked => { root.back(); } }
         }
-        if next-card && !pip && panel == 0 && (asking || !resting) : Rectangle {
-            x: parent.width - self.width - hp;
+        if next-card && !pip && panel == 0 && (asking || !resting) : Fade {
+            time: 320ms;
+            x: parent.width - self.width - hp + self.rise * 3;
             y: parent.height - self.height - 116 * Theme.u;
             width: 440 * Theme.u;
             height: 84 * Theme.u;
@@ -2088,7 +2130,7 @@ export component App inherits Window {
         }
         if skip-part != "" && !next-card : SkipButton {
             x: parent.width - self.width - hp;
-            y: parent.height - 160 * Theme.u;
+            y: parent.height - 160 * Theme.u + self.rise;
             visible: panel == 0 && !pip && !resting && (shown || self.elapsed < 1);
             text: skip-part;
             controls: shown;
@@ -2250,6 +2292,7 @@ export component App inherits Window {
             clicked => { panel = 0; }
             Rectangle { background: #0000008a; }
             Rectangle {
+                transform-scale: 0.95 + 0.05 * p;
                 width: min(parent.width * 0.9, 500 * Theme.u);
                 height: min(parent.height * 0.9, 720 * Theme.u, tracks.preferred-height + 84 * Theme.u);
                 border-radius: 24 * Theme.u;
@@ -2427,6 +2470,16 @@ export component App inherits Window {
         border-color: #ffffff1f;
         background: #161618f0;
         t := Text { width: parent.width - 36 * Theme.u; text: toast; color: Theme.text; font-size: 14 * Theme.u; font-weight: 600; overflow: elide; horizontal-alignment: center; }
+    }
+
+    if !full && !pip : TitleBar {
+        y: 0;
+        named: page != Page.player;
+        maximized: root.zoomed;
+        maximize-over: root.maximize-over;
+        opacity: aimed ? 1 : 0;
+        animate opacity { duration: 220ms; easing: ease-out; }
+        command(what) => { root.window-command(what); }
     }
 }
 

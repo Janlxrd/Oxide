@@ -178,6 +178,7 @@ pub struct Core {
     pub shown_about: (u64, About),
     pub about_rows: Feed,
     pub poster_source: String,
+    pub ratings_key: Option<String>,
     pub shows: Vec<Show>,
     pub checking: bool,
     pub month: i64,
@@ -437,6 +438,7 @@ impl Core {
             grid_source: None,
             folder: folder::Opened::new(secret("tmdb_key")),
             poster_source: secret("poster_source").unwrap_or_default(),
+            ratings_key: secret("mdblist_key"),
             shelf: feed(),
             grid_genre: None,
             library: feed(),
@@ -1320,6 +1322,7 @@ impl Core {
         self.ui.set_page(Page::Details);
         self.ui.set_details_top(generation as i32);
         self.load_about();
+        self.load_ratings();
         self.prepare_details(true, ready);
         let (http, key) = (self.http.clone(), self.folder.key.clone());
         let (client, manifests, dir) = (self.client.clone(), self.state.manifests(), self.dir.clone());
@@ -1950,6 +1953,7 @@ impl Core {
         let backups: Vec<SharedString> = self.backups().iter().map(|b| ago(b.0).into()).collect();
         self.ui.set_backups(ModelRc::new(VecModel::from(backups)));
         self.ui.set_tmdb_saved(self.folder.key.is_some());
+        self.ui.set_ratings_saved(self.ratings_key.is_some());
         self.ui.set_account(s.email.clone().unwrap_or_default().into());
         let names: Vec<SharedString> = self.profiles.iter().map(|p| p.name.as_str().into()).collect();
         self.ui.set_profiles(ModelRc::new(VecModel::from(names)));
@@ -2208,6 +2212,7 @@ impl Core {
     pub fn sign_out(&mut self) {
         self.set_tmdb_key("");
         self.set_poster_source("");
+        self.set_ratings_key("");
         self.forget_login();
         self.ui.set_account_error("".into());
     }

@@ -22,6 +22,7 @@ export struct ProviderForm { index: int, name: string, host: string, port: strin
 export struct Details { id: string, kind: string, title: string, facts: string, rating: string, description: string, genres: string, saved: bool, action: string, loading: bool }
 export struct CastRow { name: string, role: string, initials: string, image: image, ready: bool }
 export struct TrailerRow { title: string, note: string, image: image, ready: bool }
+export struct RatingRow { name: string, value: string, tint: color }
 export struct FactRow { label: string, text: string, links: [string] }
 export struct PersonView { name: string, initials: string, facts: string, text: string, image: image, ready: bool, loading: bool }
 export struct Hero { id: string, kind: string, title: string, facts: string, rating: string, description: string }
@@ -122,8 +123,10 @@ export component Icon inherits Image {
 
 export component Art inherits Image {
     in property <bool> fade;
+    in property <bool> settle;
     property <float> p: 0;
-    animate p { duration: 240ms; easing: ease-out; }
+    animate p { duration: settle ? 700ms : 240ms; easing: settle ? cubic-bezier(0.2, 0, 0, 1) : ease-out; }
+    transform-scale: settle ? 1.05 - 0.05 * p : 1;
     init => { p = 1; }
     width: 100%;
     height: 100%;
@@ -407,9 +410,9 @@ export component PosterCard inherits Rectangle {
     in property <bool> large;
     callback clicked;
     property <length> art: self.width * Theme.tall;
-    property <float> grow: a.has-hover ? 1.045 : 1;
+    property <float> grow: a.pressed ? 1.015 : a.has-hover ? 1.045 : 1;
     property <bool> rested;
-    animate grow { duration: 150ms; easing: ease-out; }
+    animate grow { duration: 240ms; easing: cubic-bezier(0.2, 0, 0, 1); }
     height: art + 65 * Theme.u;
     Timer {
         interval: 2s;
@@ -513,7 +516,7 @@ component WideCard inherits Rectangle {
         background: #ffffff12;
         Rectangle { x: 0; width: parent.width * data.progress; background: Theme.accent; border-radius: self.height / 2; }
     }
-    Rectangle { border-radius: 12 * Theme.u; border-width: a.has-hover ? 2px : 0px; border-color: Theme.bright; }
+    Rectangle { border-radius: 12 * Theme.u; border-width: 2px; border-color: Theme.bright; opacity: a.has-hover ? 1 : 0; animate opacity { duration: 180ms; easing: ease-out; } }
     a := ResumeTouch { data: root.data; tall: root.height; clicked => { root.clicked(); } }
 }
 
@@ -576,8 +579,8 @@ component TallCard inherits Rectangle {
     in property <Poster> data;
     callback clicked;
     property <length> art: self.width * 1.48;
-    property <float> grow: a.has-hover ? 1.045 : 1;
-    animate grow { duration: 150ms; easing: ease-out; }
+    property <float> grow: a.pressed ? 1.015 : a.has-hover ? 1.045 : 1;
+    animate grow { duration: 240ms; easing: cubic-bezier(0.2, 0, 0, 1); }
     height: art + 65 * Theme.u;
     Rectangle {
         property <bool> waited;
@@ -621,7 +624,7 @@ component FolderCard inherits Rectangle {
     in property <Poster> data;
     callback clicked;
     property <float> grow: a.has-hover ? 1.03 : 1;
-    animate grow { duration: 150ms; easing: ease-out; }
+    animate grow { duration: 240ms; easing: cubic-bezier(0.2, 0, 0, 1); }
     width: data.w * Theme.u;
     Rectangle {
         property <bool> waited;
@@ -648,6 +651,11 @@ export component FeedLine inherits Rectangle {
     callback open(Poster);
     callback resume(Poster);
     callback more;
+    property <float> p: 0;
+    out property <length> rise: (1 - p) * 18 * Theme.u;
+    animate p { duration: 380ms; easing: cubic-bezier(0.2, 0, 0, 1); }
+    init => { p = 1; }
+    opacity: p;
     property <length> step: (feed.wide ? (Theme.watching == 1 ? 412 : Theme.watching == 2 ? Theme.base + 10 : 366) : Theme.poster + 10) * Theme.u;
     property <length> top: feed.wide ? 52 * Theme.u : 48 * Theme.u;
     property <length> art: (feed.wide ? (Theme.watching == 1 ? 160 : Theme.watching == 2 ? Theme.base * 1.48 : 196) : feed.tall > 0 ? feed.tall : Theme.poster * Theme.tall) * Theme.u;
@@ -712,27 +720,31 @@ export component HeroView inherits Rectangle {
     callback open;
     callback pick(int);
     clip: true;
-    Image { y: 0; width: 100%; height: parent.height - 3px; source: first; image-fit: cover; vertical-alignment: top; }
-    Image { y: 0; width: 100%; height: parent.height - 3px; source: second; image-fit: cover; vertical-alignment: top; opacity: use-second ? 1 : 0; animate opacity { duration: 700ms; } }
+    Image { y: 0; width: 100%; height: parent.height - 3px; source: first; image-fit: cover; vertical-alignment: top; transform-scale: use-second ? 1.06 : 1; animate transform-scale { duration: 1400ms; easing: cubic-bezier(0.2, 0, 0, 1); } }
+    Image { y: 0; width: 100%; height: parent.height - 3px; source: second; image-fit: cover; vertical-alignment: top; opacity: use-second ? 1 : 0; transform-scale: use-second ? 1 : 1.06; animate opacity { duration: 700ms; } animate transform-scale { duration: 1400ms; easing: cubic-bezier(0.2, 0, 0, 1); } }
     Rectangle { background: @linear-gradient(90deg, Theme.bg 0%, Theme.bg.with-alpha(0.847) 12%, Theme.bg.with-alpha(0.439) 36%, Theme.bg.with-alpha(0) 62%); }
     Rectangle { y: 0; height: 24%; background: @linear-gradient(180deg, Theme.bg.with-alpha(0.549) 0%, Theme.bg.with-alpha(0) 100%); }
     Rectangle { y: parent.height * 45%; height: 55%; background: @linear-gradient(180deg, Theme.bg.with-alpha(0) 0%, Theme.bg.with-alpha(0.18) 40%, Theme.bg.with-alpha(0.784) 80%, Theme.bg 98%); }
-    VerticalLayout {
-        x: 42 * Theme.u;
-        width: min(parent.width - 84 * Theme.u, 860 * Theme.u);
-        height: parent.height - 56 * Theme.u;
-        alignment: end;
-        spacing: 11 * Theme.u;
-        if has-logo : HorizontalLayout { alignment: start; Image { source: logo; height: 118 * Theme.u; width: min(310 * Theme.u, 118 * Theme.u * logo.width / max(1, logo.height)); image-fit: contain; horizontal-alignment: left; } }
-        if !has-logo : Text { text: hero.title; color: Theme.text; font-size: 44 * Theme.u; font-weight: 700; wrap: word-wrap; }
-        HorizontalLayout {
-            spacing: 14 * Theme.u;
-            alignment: start;
-            Text { text: hero.facts; color: Theme.text; font-size: 15.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
-            if hero.rating != "" : Imdb { rating: hero.rating; }
+    for name in [hero.title] : words := Fade {
+        time: 520ms;
+        VerticalLayout {
+            x: 42 * Theme.u;
+            width: min(parent.width - 84 * Theme.u, 860 * Theme.u);
+            y: words.rise;
+            height: parent.height - 56 * Theme.u;
+            alignment: end;
+            spacing: 11 * Theme.u;
+            if has-logo : HorizontalLayout { alignment: start; Image { source: logo; height: 118 * Theme.u; width: min(310 * Theme.u, 118 * Theme.u * logo.width / max(1, logo.height)); image-fit: contain; horizontal-alignment: left; } }
+            if !has-logo : Text { text: hero.title; color: Theme.text; font-size: 44 * Theme.u; font-weight: 700; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 14 * Theme.u;
+                alignment: start;
+                Text { text: hero.facts; color: Theme.text; font-size: 15.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
+                if hero.rating != "" : Imdb { rating: hero.rating; }
+            }
+            Text { text: hero.description; color: Theme.text; font-size: 17 * Theme.u; line-height-factor: 1.2; wrap: word-wrap; overflow: elide; height: min(self.preferred-height, 50 * Theme.u); }
+            HorizontalLayout { padding-top: 8 * Theme.u; alignment: start; Pill { width: 137 * Theme.u; height: 48 * Theme.u; text: "View Details"; text-size: 15.3 * Theme.u; font: Theme.system; weight: 700; clicked => { root.open(); } } }
         }
-        Text { text: hero.description; color: Theme.text; font-size: 17 * Theme.u; line-height-factor: 1.2; wrap: word-wrap; overflow: elide; height: min(self.preferred-height, 50 * Theme.u); }
-        HorizontalLayout { padding-top: 8 * Theme.u; alignment: start; Pill { width: 137 * Theme.u; height: 48 * Theme.u; text: "View Details"; text-size: 15.3 * Theme.u; font: Theme.system; weight: 700; clicked => { root.open(); } } }
     }
     HorizontalLayout {
         x: parent.width - self.preferred-width - 42 * Theme.u;
@@ -783,7 +795,7 @@ export component Feed inherits Rectangle {
                 open => { root.hero-open(); }
                 pick(n) => { root.hero-pick(n); }
             }
-            line := FeedLine { y: parent.height - self.height; width: 100%; pad: root.pad; feed: row; open(p) => { root.open(p); } resume(p) => { root.resume(p); } more => { root.more(i); } }
+            line := FeedLine { y: parent.height - self.height + self.rise; width: 100%; pad: root.pad; feed: row; open(p) => { root.open(p); } resume(p) => { root.resume(p); } more => { root.more(i); } }
         }
     }
     property <length> at: list.content-y;
@@ -892,6 +904,47 @@ component TopItem inherits Rectangle {
     Icon { x: 12 * Theme.u; source: root.icon; size: 22 * Theme.u; colorize: active ? Theme.on : a.has-hover ? Theme.text : Theme.dim; animate colorize { duration: 180ms; } }
     Text { x: 42 * Theme.u; opacity: open; text: root.text; color: active ? Theme.on : a.has-hover ? Theme.text : Theme.dim; font-size: 14.5 * Theme.u; font-weight: 600; }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component WindowButton inherits Rectangle {
+    in property <image> icon;
+    in property <brush> hover: #ffffff24;
+    in property <bool> lit: self.over;
+    out property <bool> over: touch.has-hover;
+    callback clicked;
+    width: 46px;
+    background: touch.pressed ? hover.darker(20%) : lit ? hover : #ffffff00;
+    animate background { duration: 140ms; easing: ease-out; }
+    Icon { source: icon; size: 11px; opacity: lit ? 1 : 0.8; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component TopShade inherits Rectangle {
+    y: 0;
+    height: 64px;
+    background: @linear-gradient(180deg, Theme.bg.with-alpha(0.92) 0%, Theme.bg.with-alpha(0.75) 50%, Theme.bg.with-alpha(0) 100%);
+}
+
+export component TitleBar inherits Rectangle {
+    in property <bool> maximized;
+    in property <bool> maximize-over;
+    in property <bool> named;
+    callback command(string);
+    height: 32px;
+    if named : HorizontalLayout {
+        x: 12px;
+        alignment: start;
+        spacing: 7px;
+        VerticalLayout { alignment: center; Image { source: @image-url("img/icon.png"); width: 16px; height: 16px; } }
+        Text { text: "Oxide"; color: Theme.text; opacity: 0.75; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+    }
+    HorizontalLayout {
+        x: parent.width - self.width;
+        width: 138px;
+        WindowButton { icon: @image-url("img/win-minimize.svg"); clicked => { root.command("minimize"); } }
+        big := WindowButton { icon: maximized ? @image-url("img/win-restore.svg") : @image-url("img/win-maximize.svg"); lit: maximize-over || self.over; clicked => { root.command("maximize"); } }
+        WindowButton { icon: @image-url("img/win-close.svg"); hover: #c42b1c; clicked => { root.command("close"); } }
+    }
 }
 
 export component TopBar inherits Rectangle {

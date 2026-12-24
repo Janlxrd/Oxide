@@ -38,6 +38,7 @@ const INDEX: &[(usize, &str, &str)] = &[
     (6, "Streams", "hide resolution codec hdr dolby vision language filter 4k 1080p"),
     (2, "Addons", "stremio manifest install remove link"),
     (2, "TMDB API key", "movie database metadata"),
+    (2, "MDBList API key", "ratings rotten tomatoes metacritic letterboxd trakt"),
     (3, "Banner at the top", "hero featured"),
     (3, "Preview when you rest on a poster", "hover card"),
     (3, "Movies or Series after row names", "catalog type"),

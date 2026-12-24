@@ -28,6 +28,7 @@ Oxide has fewer features, which is part of the difference.
 - Your Nuvio collections on Home. You can create, edit, reorder and delete them in Settings
 - Season posters on series pages, with a switch to a plain list
 - Cast photos and pages, trailers, similar titles and the rest of a film series on the details page. Trailers open on YouTube in your browser
+- Ratings from Rotten Tomatoes, Metacritic, Letterboxd, Trakt and others on title pages (needs a free MDBList key)
 - Shuffle a series, with only unwatched episodes or all of them
 - Pages for studios and networks (needs a TMDB key)
 - A preview card when you rest the mouse on a poster
@@ -39,7 +40,7 @@ Oxide has fewer features, which is part of the difference.
 - A next episode card at the credits that starts the same source by itself, and an episodes panel in the player
 - Playback speed, zoom and stretch, audio delay, volume boost and night mode
 - Subtitle color, weight, outline and its color, background and height
-- Chapters, and skip buttons for intros, recaps and outros, or skip them automatically. The times come from the chapters, IntroDB, or AniSkip for anime
+- Chapters, and skip buttons for intros, recaps and outros, with a click or Tab, or skip them automatically. The times come from the chapters, IntroDB, or AniSkip for anime
 - Subtitle delay, and automatic sync for addon subtitles. Oxide listens to a few short parts of the video and lines the subtitles up with the speech. You can also pick the line you just heard
 - Picture in picture: a small window that stays on top of your other windows
 - Play videos in VLC, mpv, MPC, PotPlayer or any other program

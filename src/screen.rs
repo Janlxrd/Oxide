@@ -1,5 +1,5 @@
 use crate::core::{Core, post, with};
-use crate::{App, Page};
+use crate::{App, Page, chrome};
 use nuvio::outside;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -8,11 +8,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
+use windows::Win32::Foundation::RECT;
 use winit::window::{ResizeDirection, WindowLevel};
 
 pub struct Before {
-    at: Option<PhysicalPosition<i32>>,
-    size: PhysicalSize<u32>,
+    place: RECT,
     maximized: bool,
 }
 
@@ -25,7 +25,10 @@ pub fn watch_pointer(ui: &App) {
     });
     let weak = ui.as_weak();
     let last = Cell::new(PhysicalPosition::new(-1.0, -1.0));
-    ui.window().on_winit_window_event(move |_, event| {
+    ui.window().on_winit_window_event(move |window, event| {
+        if let Some(ui) = weak.upgrade().filter(|_| matches!(event, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(_))) {
+            window.with_winit_window(|w| chrome::attach(&ui, w));
+        }
         let stirred = match event {
             WindowEvent::CursorMoved { position, .. } => last.replace(*position) != *position,
             WindowEvent::Focused(on) => *on,
@@ -41,15 +44,14 @@ pub fn watch_pointer(ui: &App) {
 impl Core {
     pub fn toggle_pip(&mut self) {
         if let Some(before) = self.before_pip.take() {
+            chrome::set_bare(false);
             self.ui.set_pip(false);
             self.ui.set_controls(true);
             let ui = self.ui.clone_strong();
             slint::Timer::single_shot(Duration::from_millis(60), move || {
                 ui.window().with_winit_window(|w| {
-                    let _ = w.request_inner_size(before.size);
-                    if let Some(at) = before.at {
-                        w.set_outer_position(at);
-                    }
+                    w.set_decorations(true);
+                    chrome::put(before.place);
                     w.set_maximized(before.maximized);
                 });
             });
@@ -65,11 +67,12 @@ impl Core {
         let shape = self.video_shape();
         self.before_pip = self.ui.window().with_winit_window(|w| {
             w.set_fullscreen(None);
-            w.set_min_inner_size(Some(PhysicalSize::new(240, 135)));
             let maximized = w.is_maximized();
             w.set_maximized(false);
-            let before = Before { at: w.outer_position().ok(), size: w.inner_size(), maximized };
+            let before = Before { place: chrome::place(), maximized };
+            chrome::set_bare(true);
             w.set_decorations(false);
+            w.set_min_inner_size(Some(PhysicalSize::new(240, 135)));
             w.set_window_level(WindowLevel::AlwaysOnTop);
             if let Some(m) = w.current_monitor() {
                 let (width, gap) = (m.size().width as f64 / 4.0, 24.0 * m.scale_factor());
@@ -148,6 +151,7 @@ impl Core {
 }
 
 pub fn connect(ui: &crate::App) {
+    chrome::connect(ui);
     ui.on_toggle_pip(|| with(Core::toggle_pip));
     ui.on_pick_player(|i| with(|c| c.pick_player(i as usize)));
     ui.on_list_lines(|| with(Core::list_lines));

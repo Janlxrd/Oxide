@@ -2,6 +2,7 @@
 
 slint::include_modules!();
 
+mod chrome;
 mod core;
 mod details;
 mod editor;
@@ -86,6 +87,7 @@ fn wire(ui: &App) {
     ui.on_pick_folder_tab(|i| with(|c| c.pick_tab(i as usize)));
     ui.on_open_shelf(|i| with(|c| c.open_shelf(i as usize)));
     ui.on_set_tmdb_key(|k| with(|c| c.set_tmdb_key(&k)));
+    ui.on_set_ratings_key(|k| with(|c| c.set_ratings_key(&k)));
     ui.on_set_poster_source(|link| {
         let mut saved = false;
         with(|c| saved = c.set_poster_source(&link));

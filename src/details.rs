@@ -1,8 +1,10 @@
 use crate::core::{Core, Slot, Which, feed_line, post, pretty_date, read_cache, write_cache};
 use crate::folder::{Lists, Place, tmdb_server};
-use crate::{CastRow, FactRow, FeedRow, Page, PersonView, TrailerRow};
+use crate::{CastRow, FactRow, FeedRow, Page, PersonView, RatingRow, TrailerRow};
 use nuvio::about::{self, About, Trailer};
 use nuvio::addon::Meta;
+use nuvio::ratings::{self, Rating};
+use nuvio::store::set_secret;
 use slint::{ModelRc, SharedString, VecModel};
 
 #[derive(Clone, PartialEq)]
@@ -11,6 +13,10 @@ pub enum Stop {
     Title(String, String, String),
     Person(i64, String),
     Folder(Place),
+}
+
+fn ratings_server() -> String {
+    std::env::var("NUVIO_RS_MDBLIST").ok().filter(|_| cfg!(debug_assertions)).unwrap_or_else(|| "https://api.mdblist.com".into())
 }
 
 fn initials(name: &str) -> String {
@@ -71,6 +77,49 @@ impl Core {
             write_cache(&dir, &name, &about);
             post(move |c| c.about_loaded(generation, about));
         });
+    }
+
+    pub fn load_ratings(&mut self) {
+        self.show_ratings(&[]);
+        let (Some(meta), Some(key)) = (&self.detail, self.ratings_key.clone()) else { return };
+        let (kind, id, generation) = (meta.kind.clone(), meta.id.clone(), self.detail_gen);
+        if !ratings::known(&id) {
+            return;
+        }
+        let name = format!("ratings:{id}");
+        self.show_ratings(&read_cache::<Vec<Rating>>(&self.dir, &name).unwrap_or_default());
+        let (http, dir) = (self.http.clone(), self.dir.clone());
+        self.rt.spawn(async move {
+            let found = match ratings::find(&http, &ratings_server(), &key, &kind, &id).await {
+                Ok(found) => found,
+                Err(e) if e.to_string() == ratings::BAD_KEY => return post(|c| c.toast(ratings::BAD_KEY)),
+                Err(_) => return,
+            };
+            write_cache(&dir, &name, &found);
+            post(move |c| {
+                if c.detail_gen == generation {
+                    c.show_ratings(&found);
+                }
+            });
+        });
+    }
+
+    fn show_ratings(&self, all: &[Rating]) {
+        let known = self.detail.as_ref().is_some_and(|m| m.rating.is_some());
+        let rows: Vec<RatingRow> = all.iter().filter(|r| r.site != "imdb" || !known).map(|r| RatingRow { name: r.name.as_str().into(), value: r.value.as_str().into(), tint: slint::Color::from_argb_encoded(0xff00_0000 | r.color) }).collect();
+        self.ui.set_ratings(ModelRc::new(VecModel::from(rows)));
+    }
+
+    pub fn set_ratings_key(&mut self, key: &str) {
+        let key = Some(key.trim().to_string()).filter(|k| !k.is_empty());
+        if key == self.ratings_key {
+            return;
+        }
+        if let Err(e) = set_secret("mdblist_key", key.as_deref()) {
+            return self.toast(format!("Couldn't save the MDBList key: {e}"));
+        }
+        self.ratings_key = key;
+        self.show_settings();
     }
 
     fn about_loaded(&mut self, generation: u64, about: About) {

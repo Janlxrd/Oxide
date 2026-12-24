@@ -1,6 +1,6 @@
 [package]
 name = "nuvio-rs"
-version = "0.16.1"
+version = "0.17.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -27,7 +27,7 @@ sha2 = "0.10"
 glow = "0.18"
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "compat-1-18", "backend-winit", "renderer-skia-opengl", "system-tray", "unstable-winit-030"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util"] }
-windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 slint-build = "1.19"
