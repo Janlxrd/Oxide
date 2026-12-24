@@ -373,7 +373,7 @@ export component Range inherits TouchArea {
     in property <bool> live;
     callback picked(float);
     mouse-cursor: pointer;
-    clicked => { root.picked(at); }
+    pointer-event(e) => { if e.kind == PointerEventKind.up && e.button == PointerEventButton.left { root.picked(at); } }
     moved => { if live && self.pressed { root.picked(at); } }
     Rectangle {
         height: thick;

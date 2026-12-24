@@ -244,6 +244,7 @@ component SkipButton inherits Fade {
         spacing: 8 * Theme.u;
         VerticalLayout { alignment: center; Icon { source: @image-url("img/skip-next.svg"); size: 20 * Theme.u; colorize: controls ? Theme.text : Theme.on; } }
         Text { text: root.text; color: controls ? Theme.text : Theme.on; font-size: 14.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
+        Text { text: "Tab"; color: controls ? Theme.text : Theme.on; opacity: 0.6; font-size: 12.5 * Theme.u; font-weight: 600; vertical-alignment: center; }
     }
     if !controls : Rectangle { y: parent.height - self.height; height: 3 * Theme.u; background: #ffffff26; Rectangle { x: 0; width: parent.width * min(1, elapsed); background: #1e1e1ed9; } }
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -1906,7 +1907,7 @@ export component App inherits Window {
         property <string> note;
         property <bool> noted;
         property <int> skipped;
-        note-timer := Timer { interval: 1.4s; running: false; triggered => { noted = false; skipped = 0; self.running = false; } }
+        note-timer := Timer { interval: 1.4s; running: noted; triggered => { noted = false; skipped = 0; } }
         function say(text: string) { note = text; noted = true; note-timer.restart(); }
         function louder(to: float) { skipped = 0; root.set-volume(to); say(round(to) == 0 ? "Muted" : "Volume " + round(to) + "%"); }
         function jump(by: int) { skipped = (skipped > 0) == (by > 0) ? skipped + by : by; root.skip(by); say((skipped > 0 ? "+" : "") + skipped + "s"); }
@@ -1916,6 +1917,10 @@ export component App inherits Window {
             hide.restart();
             root.controls = true;
             if e.text == " " { root.toggle-pause(); return accept; }
+            if e.text == Key.Tab {
+                if panel == 0 && next-card { root.next-episode(); } else if panel == 0 && skip-part != "" { root.skip-part-now(); }
+                return accept;
+            }
             if e.text == Key.LeftArrow { jump(-10); return accept; }
             if e.text == Key.RightArrow { jump(10); return accept; }
             if e.text == Key.UpArrow { louder(min(200, volume + 5)); return accept; }
