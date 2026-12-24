@@ -18,6 +18,7 @@ const INDEX: &[(usize, &str, &str)] = &[
     (1, "Subtitle size", "captions font text"),
     (1, "Sync addon subtitles to the audio", "captions delay timing"),
     (1, "Skip buttons for intros and credits", "introdb aniskip anime recap outro opening ending"),
+    (0, "Copy from Stremio", "import transfer move account library addons"),
     (1, "Play videos in", "external player vlc mpv mpc potplayer"),
     (1, "Skip intros automatically", "opening"),
     (1, "Skip recaps automatically", "previously"),

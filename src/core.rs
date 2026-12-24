@@ -215,6 +215,7 @@ pub struct Core {
     pub update: Option<Update>,
     setup: Option<PathBuf>,
     pub draft: Option<Draft>,
+    pub transfer: Option<tokio::task::JoinHandle<()>>,
     pub players: Vec<PathBuf>,
     pub outside: Option<(u64, PathBuf)>,
     pub before_pip: Option<Before>,
@@ -447,6 +448,7 @@ impl Core {
             update: None,
             setup: None,
             draft: None,
+            transfer: None,
             players: vec![],
             outside: None,
             before_pip: None,
@@ -2020,7 +2022,12 @@ impl Core {
             self.state.merge_progress(data.progress);
             self.state.merge_watched(data.watched);
         }
+        self.brought_in();
+    }
+
+    pub fn brought_in(&mut self) {
         self.save();
+        self.flush();
         self.show_settings();
         self.rebuild_home();
         self.refresh_manifests();
@@ -2137,7 +2144,9 @@ impl Core {
                 c.ui.set_busy(false);
                 match got {
                     Ok(data) if c.state.profile == profile.index => {
-                        c.state.claim();
+                        if c.state.claim() {
+                            c.state.offer(&data, now_ms());
+                        }
                         c.state.outbox.retain(|change| !change.outdated(&data.progress));
                         c.apply(data, true);
                         c.synced = Some(profile.index);
@@ -2268,6 +2277,7 @@ impl Core {
                             s.home_backup = true;
                         });
                         c.toast("Backup saved. Changes on this profile now go to Nuvio.");
+                        c.flush();
                     }
                     Ok(()) => {}
                     Err(e) => {

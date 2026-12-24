@@ -812,6 +812,9 @@ export component App inherits Window {
     callback show-sources();
     callback reload-streams;
     callback import-nuvio;
+    callback import-stremio;
+    callback cancel-stremio;
+    in property <string> stremio;
     callback sign-in(string, string);
     callback sign-out;
     callback sync-now;
@@ -939,11 +942,12 @@ export component App inherits Window {
             alignment: center;
             spacing: 18 * Theme.u;
             HorizontalLayout { alignment: center; Wordmark { size: 72 * Theme.u; } }
-            Note { horizontal-alignment: center; font-size: 15 * Theme.u; text: can-import ? "No addons yet. Copy them from the Nuvio app on this PC, or sign in." : "No addons yet. Sign in to Nuvio or add an addon by its link."; }
+            Note { horizontal-alignment: center; font-size: 15 * Theme.u; text: stremio != "" ? stremio : can-import ? "No addons yet. Copy them from the Nuvio app on this PC or from Stremio, or sign in." : "No addons yet. Copy them from Stremio, sign in to Nuvio, or add an addon by its link."; }
             HorizontalLayout {
                 alignment: center;
                 spacing: 12 * Theme.u;
                 if can-import : Btn { text: "Import from Nuvio"; primary: true; clicked => { root.import-nuvio(); } }
+                Btn { text: stremio != "" ? "Cancel" : "Copy from Stremio"; clicked => { if stremio != "" { root.cancel-stremio(); } else { root.import-stremio(); } } }
                 Btn { text: "Open settings"; clicked => { root.nav(Page.settings); } }
             }
         }
@@ -1204,13 +1208,19 @@ export component App inherits Window {
                                 padding: 22 * Theme.u;
                                 spacing: 14 * Theme.u;
                                 Text { text: "Sign in to Nuvio"; color: Theme.text; font-size: 17 * Theme.u; font-weight: 600; }
-                                Note { text: "Same account as the Nuvio app. Your addons, library and watch progress are copied here, and changes you make are sent back."; }
+                                Note { text: "Same account as the Nuvio app. Your addons, library and watch progress are copied here, and what you already have on this PC is added to your account."; }
                                 email := Field { placeholder: "Email"; accepted => { pass.grab(); } }
                                 pass := Field { placeholder: "Password"; password: true; accepted => { root.sign-in(email.text, pass.text); } }
                                 HorizontalLayout { alignment: start; Btn { primary: true; enabled: !busy; text: busy ? "Signing in" : "Sign in"; clicked => { root.sign-in(email.text, pass.text); } } }
                             }
                         }
                         if account-error != "" : Note { text: account-error; color: #ff7a9c; }
+                        Panel {
+                            Setting {
+                                icon: @image-url("img/download.svg"); title: "Copy from Stremio"; detail: stremio != "" ? stremio : "Your addons, library, watch positions and watched episodes. You don't need a Nuvio account, and Stremio isn't changed."; last: true;
+                                Mid { Btn { text: stremio != "" ? "Cancel" : "Copy"; clicked => { if stremio != "" { root.cancel-stremio(); } else { root.import-stremio(); } } } }
+                            }
+                        }
                         if can-import : Panel {
                             Setting {
                                 icon: @image-url("img/refresh.svg"); title: "Import from Nuvio on this PC"; detail: "Copies your addons, library and progress. Nuvio itself isn't changed."; last: true;

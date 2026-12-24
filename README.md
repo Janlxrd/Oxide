@@ -1,6 +1,6 @@
 # Oxide
 
-A native Windows client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), written in Rust. It uses your Nuvio account and your Stremio addons, and it opens faster than the official desktop app.
+A native Windows client for [Nuvio](https://github.com/NuvioMedia/NuvioDesktop), written in Rust. It works with your Nuvio account or without one, uses your Stremio addons, and it opens faster than the official desktop app.
 
 Oxide is a fan project. It is not made or supported by the Nuvio team.
 
@@ -45,6 +45,7 @@ Oxide has fewer features, which is part of the difference.
 - Close to the tray, start with Windows, and a search box in Settings
 - An update bar when a new version is out. It downloads, checks and installs the update
 - Import from the Nuvio app on the same PC
+- Copy your addons, library, watch positions and watched episodes from Stremio. No Nuvio account needed. If you sign in to Nuvio later, what you have on the PC is added to your account
 
 ## What it doesn't do
 

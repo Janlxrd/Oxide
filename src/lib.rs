@@ -17,6 +17,7 @@ pub mod seasons;
 pub mod startup;
 pub mod store;
 pub mod stream;
+pub mod stremio;
 pub mod subsync;
 pub mod sync;
 pub mod theme;

@@ -1,6 +1,7 @@
 use crate::collections::Collection;
 use crate::downloads::Download;
 use crate::addon::{Manifest, Meta, Video};
+use crate::sync::Pulled;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -404,7 +405,8 @@ impl State {
         self.server_watched = keys;
     }
 
-    pub fn claim(&mut self) {
+    pub fn claim(&mut self) -> bool {
+        let first = self.owner.is_none() && self.email.is_some();
         if self.owner != self.email {
             self.owner = self.email.clone();
             self.two_way = false;
@@ -417,6 +419,89 @@ impl State {
             self.home_backup = false;
             self.home.own_rows = false;
         }
+        first
+    }
+
+    fn queue_all(&mut self, new: Vec<Change>) {
+        let slots: HashSet<_> = new.iter().map(Change::slot).collect();
+        self.outbox.retain(|c| !slots.contains(&c.slot()));
+        self.outbox.extend(new);
+    }
+
+    fn seen(&self, keys: impl IntoIterator<Item = String>, at: i64) -> Vec<Change> {
+        let titles = self.library.iter().map(|m| (&m.id, &m.kind, &m.name));
+        let titles: HashMap<_, _> = self.progress.values().map(|p| (&p.content_id, &p.kind, &p.name)).chain(titles).map(|(id, kind, name)| (id.as_str(), (kind, name))).collect();
+        keys.into_iter()
+            .map(|key| {
+                let mut parts = key.split('|');
+                let id = parts.next().unwrap_or_default();
+                let (season, episode) = (parts.next().and_then(|n| n.parse().ok()), parts.next().and_then(|n| n.parse().ok()));
+                let kind = titles.get(id).map_or(if season.is_some() { "series" } else { "movie" }.to_string(), |t| t.0.clone());
+                Change::Watched { id: id.into(), kind, title: titles.get(id).map(|t| t.1.clone()).unwrap_or_default(), season, episode, at }
+            })
+            .collect()
+    }
+
+    pub fn offer(&mut self, server: &Pulled, now: i64) {
+        let mut new = vec![];
+        let urls: HashSet<_> = server.addons.iter().map(|a| crate::addon::normalize_url(&a.url)).collect();
+        for a in self.addons.iter_mut().filter(|a| !urls.contains(&a.url)) {
+            a.local = true;
+            let name = a.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+            new.push(Change::Addon { url: a.url.clone(), name, enabled: a.enabled, add: true });
+        }
+        let ids: HashSet<_> = server.library.iter().map(|m| &m.id).collect();
+        for (i, m) in self.library.iter().enumerate().filter(|(_, m)| !ids.contains(&m.id)) {
+            self.library_added.insert(m.id.clone());
+            new.push(Change::Save { meta: m.clone(), at: now - i as i64 });
+        }
+        let there: HashMap<_, _> = server.progress.iter().map(|p| (p.server_key(), p.updated_ms)).collect();
+        let newer = |p: &&Progress| !self.dismissed.contains_key(&p.content_id) && there.get(&p.server_key()).is_none_or(|at| *at < p.updated_ms);
+        new.extend(self.progress.values().filter(newer).cloned().map(Change::Progress));
+        let there: HashSet<_> = server.watched.iter().collect();
+        new.extend(self.seen(self.watched.iter().filter(|k| !there.contains(k)).cloned(), now));
+        let name = |c: &serde_json::Value| c["id"].as_str().map(String::from);
+        let there: HashSet<_> = server.collections.iter().flatten().filter_map(name).collect();
+        new.extend(self.collection_rows.iter().filter_map(|c| Some(Change::Collection { id: name(c).filter(|id| !there.contains(id))?, value: c.clone() })));
+        self.queue_all(new);
+    }
+
+    pub fn take_in(&mut self, got: Pulled, now: i64) -> [usize; 4] {
+        let ids = got.library.iter().map(|m| m.id.clone()).chain(got.progress.iter().map(|p| p.content_id.clone())).collect();
+        let urls: Vec<_> = got.addons.iter().map(|a| crate::addon::normalize_url(&a.url)).collect();
+        self.unhide(&ids, &urls);
+        let (mut new, mut counts) = (vec![], [0; 4]);
+        for (a, url) in got.addons.into_iter().zip(urls) {
+            if self.addons.iter().any(|x| x.url == url) {
+                continue;
+            }
+            let name = a.manifest.as_ref().map(|m| m.name.clone()).unwrap_or_default();
+            new.push(Change::Addon { url: url.clone(), name, enabled: a.enabled, add: true });
+            self.addons.push(Entry { url, local: true, ..a });
+            counts[0] += 1;
+        }
+        let have: HashSet<_> = self.library.iter().map(|m| m.id.clone()).collect();
+        for m in got.library.into_iter().filter(|m| !have.contains(&m.id)) {
+            self.library_added.insert(m.id.clone());
+            new.push(Change::Save { meta: m.clone(), at: now - counts[1] as i64 });
+            self.library.push(m);
+            counts[1] += 1;
+        }
+        for p in got.progress {
+            if self.progress.get(&p.video_id).is_none_or(|old| old.updated_ms < p.updated_ms) {
+                new.push(Change::Progress(p.clone()));
+                self.merge_progress([p]);
+                counts[2] += 1;
+            }
+        }
+        let fresh: Vec<_> = got.watched.into_iter().filter(|k| self.watched.insert(k.clone())).collect();
+        self.unwatched.retain(|k| !fresh.contains(k));
+        counts[3] = fresh.len();
+        new.extend(self.seen(fresh, now));
+        if self.two_way {
+            self.queue_all(new);
+        }
+        counts
     }
 
     pub fn settle(&mut self, sent: &[Change]) {
@@ -664,6 +749,57 @@ mod tests {
         assert!(old.outdated(&[p("a", "a", 6, 90)]) && !old.outdated(&[p("a", "a", 4, 90)]) && !old.outdated(&[p("b", "b", 9, 90)]));
         let episode = Progress { season: Some(1), episode: Some(2), ..p("a", "x", 1, 1) };
         assert_eq!(episode.server_key(), "a_s1e2");
+    }
+
+    #[test]
+    fn the_first_sign_in_sends_what_nuvio_is_missing() {
+        let mut s = State { email: Some("a".into()), ..State::fresh() };
+        let addon = |url: &str| Entry { url: url.into(), enabled: true, manifest: None, local: false };
+        s.addons = vec![addon("https://a/manifest.json"), addon("https://b/manifest.json")];
+        s.library = vec![title("m1", "movie"), title("m2", "movie")];
+        s.merge_progress([p("m1", "m1", 10, 5), p("m2", "m2", 30, 5), p("m3", "m3", 10, 5)]);
+        s.dismissed.insert("m3".into(), 20);
+        s.watched = ["tt9|1|2".to_string(), "m2".into()].into();
+        s.collection_rows = vec![serde_json::json!({"id": "c1"}), serde_json::json!({"id": "c2"})];
+        let server = Pulled {
+            addons: vec![addon("https://b/manifest.json")],
+            library: vec![title("m2", "movie")],
+            progress: vec![p("m1", "m1", 20, 9), p("m2", "m2", 20, 9)],
+            watched: vec!["m2".into()],
+            collections: Some(vec![serde_json::json!({"id": "c2"})]),
+            ..Pulled::default()
+        };
+        assert!(s.claim());
+        s.offer(&server, 100);
+        let mut slots: Vec<_> = s.outbox.iter().map(Change::slot).collect();
+        slots.sort();
+        let want = [(0, "m1"), (1, "m2"), (2, "tt9|1|2"), (3, "https://a/manifest.json"), (4, "c1")].map(|(n, k)| (n, k.to_string()));
+        assert_eq!(slots, want);
+        s.set_addons(server.addons);
+        s.merge_server(server.library, server.progress, server.watched);
+        assert_eq!((s.addons.len(), s.library.len(), s.watched.len()), (2, 2, 2));
+        assert!(!s.claim());
+        assert!(!State::fresh().claim());
+    }
+
+    #[test]
+    fn a_copy_adds_what_is_missing_and_can_be_repeated() {
+        let mut s = State { two_way: true, ..State::fresh() };
+        s.library = vec![title("m1", "movie")];
+        s.merge_progress([p("m1", "m1", 50, 5)]);
+        s.library_removed.insert("m2".into());
+        let got = || Pulled {
+            addons: vec![Entry { url: "https://a".into(), enabled: true, manifest: None, local: true }],
+            library: vec![title("m1", "movie"), title("m2", "movie")],
+            progress: vec![p("m1", "m1", 10, 5), p("m2", "m2", 10, 5)],
+            watched: vec!["m2".into()],
+            ..Pulled::default()
+        };
+        assert_eq!(s.take_in(got(), 100), [1, 1, 1, 1]);
+        assert_eq!(s.progress["m1"].updated_ms, 50);
+        assert_eq!(s.outbox.len(), 4);
+        assert_eq!(s.take_in(got(), 200), [0; 4]);
+        assert_eq!(s.outbox.len(), 4);
     }
 
     #[test]

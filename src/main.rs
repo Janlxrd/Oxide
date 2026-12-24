@@ -13,6 +13,7 @@ mod playback;
 mod schedule;
 mod screen;
 mod sources;
+mod transfer;
 
 use crate::core::{Core, with};
 use nuvio::startup;
@@ -95,6 +96,8 @@ fn wire(ui: &App) {
     ui.on_download_action(|| with(Core::pause_or_resume_all));
     ui.on_answer_delete(|v| with(|c| c.answer_delete(v)));
     ui.on_pick_addon(|i| with(|c| c.filter_streams(i)));
+    ui.on_import_stremio(|| with(Core::import_stremio));
+    ui.on_cancel_stremio(|| with(Core::cancel_transfer));
     ui.on_import_nuvio(|| with(Core::import_nuvio));
     ui.on_sign_in(|e, p| with(|c| c.sign_in(e.to_string(), p.to_string())));
     ui.on_sign_out(|| with(Core::sign_out));
