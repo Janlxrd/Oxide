@@ -123,6 +123,7 @@ pub struct Home {
     pub notify: bool,
     pub poster: Option<usize>,
     pub corners: Option<usize>,
+    pub landscape: bool,
     pub own_rows: bool,
 }
 
@@ -166,6 +167,7 @@ pub struct State {
     pub watched: HashSet<String>,
     pub unwatched: HashSet<String>,
     pub dismissed: HashMap<String, i64>,
+    pub shuffle: HashMap<String, bool>,
     pub locked: bool,
     pub owner: Option<String>,
     pub two_way: bool,
@@ -536,6 +538,22 @@ impl State {
         }
     }
 
+    pub fn random_episode<'a>(&self, meta: &'a Meta, current: Option<&str>, shown: &mut HashSet<String>, now: i64) -> Option<&'a Video> {
+        let all = self.shuffle.get(&meta.id).copied().unwrap_or(true);
+        let done = |v: &Video| self.is_watched(&meta.id, v.season, v.episode) || self.progress.get(&v.id).is_some_and(Progress::finished);
+        let out = |v: &Video| v.released.as_deref().and_then(crate::calendar::air).is_none_or(|(_, at)| at <= now);
+        let choice: Vec<&Video> = meta.videos.iter().filter(|v| v.season > 0 && v.episode > 0 && Some(v.id.as_str()) != current && out(v) && (all || !done(v))).collect();
+        if choice.iter().all(|v| shown.contains(&v.id)) {
+            shown.retain(|id| !choice.iter().any(|v| v.id == *id));
+        }
+        let fresh: Vec<_> = choice.into_iter().filter(|v| !shown.contains(&v.id)).collect();
+        let mut dice = [0; 8];
+        let _ = getrandom::fill(&mut dice);
+        let pick = *fresh.get((u64::from_le_bytes(dice) % fresh.len().max(1) as u64) as usize)?;
+        shown.insert(pick.id.clone());
+        Some(pick)
+    }
+
     pub fn next_after<'a>(&self, meta: &'a Meta, video_id: &str) -> Option<&'a Video> {
         let mut next = meta.next_video(video_id)?;
         while self.is_watched(&meta.id, next.season, next.episode) {
@@ -800,6 +818,26 @@ mod tests {
         assert_eq!(s.outbox.len(), 4);
         assert_eq!(s.take_in(got(), 200), [0; 4]);
         assert_eq!(s.outbox.len(), 4);
+    }
+
+    #[test]
+    fn shuffle_goes_through_every_episode_before_repeating() {
+        let video = |season, episode, released: &str| Video { id: format!("s:{season}:{episode}"), season, episode, released: Some(released.into()), ..Video::default() };
+        let old = "2020-01-01T00:00:00Z";
+        let meta = Meta { id: "s".into(), videos: vec![video(0, 1, old), video(1, 1, old), video(1, 2, old), video(1, 3, old), video(1, 4, "2999-01-01T00:00:00Z")], ..Meta::default() };
+        let (mut s, mut shown, now) = (State::fresh(), HashSet::new(), 1_800_000_000_000);
+        s.shuffle.insert("s".into(), true);
+        s.watched.insert(watched_key("s", Some(1), Some(1)));
+        let mut got: Vec<_> = (0..3).filter_map(|_| s.random_episode(&meta, None, &mut shown, now)).map(|v| v.id.clone()).collect();
+        got.sort();
+        assert_eq!(got, ["s:1:1", "s:1:2", "s:1:3"]);
+        assert!(s.random_episode(&meta, None, &mut shown, now).is_some());
+        s.shuffle.insert("s".into(), false);
+        for _ in 0..9 {
+            assert_eq!(s.random_episode(&meta, Some("s:1:2"), &mut shown, now).unwrap().id, "s:1:3");
+        }
+        s.watched.extend([watched_key("s", Some(1), Some(2)), watched_key("s", Some(1), Some(3))]);
+        assert!(s.random_episode(&meta, None, &mut shown, now).is_none());
     }
 
     #[test]

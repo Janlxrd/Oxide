@@ -1,15 +1,16 @@
 use crate::core::{Core, Slot, Which, feed_line, post, pretty_date, read_cache, write_cache};
-use crate::folder::{Lists, tmdb_server};
+use crate::folder::{Lists, Place, tmdb_server};
 use crate::{CastRow, FactRow, FeedRow, Page, PersonView, TrailerRow};
 use nuvio::about::{self, About, Trailer};
 use nuvio::addon::Meta;
-use slint::ModelRc;
+use slint::{ModelRc, SharedString, VecModel};
 
 #[derive(Clone, PartialEq)]
 pub enum Stop {
     Page(Page),
     Title(String, String, String),
     Person(i64, String),
+    Folder(Place),
 }
 
 fn initials(name: &str) -> String {
@@ -29,6 +30,7 @@ impl Core {
         match (self.ui.get_page(), &self.detail, &self.person) {
             (Page::Details, Some(m), _) => Stop::Title(m.kind.clone(), m.id.clone(), m.name.clone()),
             (Page::Person, _, Some((id, name))) => Stop::Person(*id, name.clone()),
+            (Page::Folder, _, _) => Stop::Folder(self.folder.place.clone()),
             (page, _, _) => Stop::Page(page),
         }
     }
@@ -94,7 +96,10 @@ impl Core {
                 self.first_image(t.pictures(), (560, 315), Slot::Trailer(generation, i));
             }
         }
-        self.ui.set_facts_table(ModelRc::from(all.facts.iter().map(|(label, text)| FactRow { label: label.as_str().into(), text: text.as_str().into() }).collect::<Vec<_>>().as_slice()));
+        self.ui.set_facts_table(ModelRc::from(all.facts.iter().map(|(label, text)| {
+            let links: Vec<SharedString> = all.makers.iter().filter(|m| label == if m.network { "Network" } else { "Studio" }).map(|m| m.name.as_str().into()).collect();
+            FactRow { label: label.as_str().into(), text: text.as_str().into(), links: ModelRc::new(VecModel::from(links)) }
+        }).collect::<Vec<_>>().as_slice()));
         let series = if all.series.is_empty() { "Film series" } else { &all.series };
         self.set_rows(false, vec![(series.to_string(), all.films.clone()), ("More like this".into(), all.alike.clone())]);
         self.shown_about = (generation, all);
@@ -121,6 +126,13 @@ impl Core {
                 self.go(Page::Search);
                 self.search(&p.name);
             }
+        }
+    }
+
+    pub fn open_maker(&mut self, label: &str, name: &str) {
+        let maker = self.shown_about.1.makers.iter().find(|m| m.name == name && m.network == (label == "Network")).cloned();
+        if let Some(m) = maker {
+            self.show_maker(m);
         }
     }
 

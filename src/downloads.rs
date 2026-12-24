@@ -299,7 +299,7 @@ pub async fn save_subtitles(http: &reqwest::Client, path: &Path, wanted: Vec<Sub
             let file = dir.join(format!("{i}.{}", subtitle_kind(&text)?));
             std::fs::create_dir_all(dir).ok()?;
             std::fs::write(&file, text).ok()?;
-            Some(Subtitle { url: file.to_string_lossy().into_owned(), lang: s.lang })
+            Some(Subtitle { url: file.to_string_lossy().into_owned(), lang: s.lang, addon: s.addon })
         }
     });
     futures_util::future::join_all(jobs).await.into_iter().flatten().collect()

@@ -4,14 +4,15 @@ use anyhow::{Result, anyhow};
 use nuvio::anime;
 use nuvio::engine::Engine;
 use nuvio::outside;
-use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot};
+use nuvio::player::{Command, Media, Mpv, Remote, Renderer, Snapshot, Track};
 use nuvio::store::{Change, Progress};
 use nuvio::stream::{Source, Stream, Subtitle};
 use nuvio::subsync::{self, Fit};
 use nuvio::tune::{self, Part, TUNES};
 use nuvio::usenet::Usenet;
-use slint::{ComponentHandle, Model, GraphicsAPI, ModelRc, RenderingState, VecModel};
+use slint::{ComponentHandle, GraphicsAPI, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +43,7 @@ pub struct Session {
     heard: f64,
     subtitles: Vec<Subtitle>,
     picked_subtitle: Option<usize>,
+    tongue: Option<String>,
     media: Media,
     delay: f64,
     speed: f64,
@@ -153,32 +155,72 @@ fn time(s: f64) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
+const UNKNOWN: &str = "~";
+const OFF: &str = "";
+
+const TONGUES: &[(&str, &[&str])] = &[
+    ("English", &["en", "eng"]),
+    ("Slovak", &["sk", "slk", "slo"]),
+    ("Czech", &["cs", "ces", "cze"]),
+    ("German", &["de", "deu", "ger"]),
+    ("French", &["fr", "fra", "fre"]),
+    ("Spanish", &["es", "spa"]),
+    ("Italian", &["it", "ita"]),
+    ("Polish", &["pl", "pol"]),
+    ("Portuguese", &["pt", "por", "pob"]),
+    ("Russian", &["ru", "rus"]),
+    ("Hungarian", &["hu", "hun"]),
+    ("Ukrainian", &["uk", "ukr"]),
+    ("Dutch", &["nl", "nld", "dut"]),
+    ("Japanese", &["ja", "jpn"]),
+    ("Korean", &["ko", "kor"]),
+    ("Chinese", &["zh", "zho", "chi", "zht"]),
+    ("Arabic", &["ar", "ara"]),
+    ("Bulgarian", &["bg", "bul"]),
+    ("Bosnian", &["bs", "bos"]),
+    ("Catalan", &["ca", "cat"]),
+    ("Danish", &["da", "dan"]),
+    ("Greek", &["el", "ell", "gre"]),
+    ("Estonian", &["et", "est"]),
+    ("Persian", &["fa", "fas", "per"]),
+    ("Finnish", &["fi", "fin"]),
+    ("Hebrew", &["he", "heb"]),
+    ("Hindi", &["hi", "hin"]),
+    ("Croatian", &["hr", "hrv", "scr"]),
+    ("Indonesian", &["id", "ind"]),
+    ("Icelandic", &["is", "isl", "ice"]),
+    ("Lithuanian", &["lt", "lit"]),
+    ("Latvian", &["lv", "lav"]),
+    ("Macedonian", &["mk", "mkd", "mac"]),
+    ("Malay", &["ms", "msa", "may"]),
+    ("Norwegian", &["no", "nor", "nob", "nno", "nb", "nn"]),
+    ("Romanian", &["ro", "ron", "rum"]),
+    ("Slovenian", &["sl", "slv"]),
+    ("Albanian", &["sq", "sqi", "alb"]),
+    ("Serbian", &["sr", "srp", "scc"]),
+    ("Swedish", &["sv", "swe"]),
+    ("Tamil", &["ta", "tam"]),
+    ("Telugu", &["te", "tel"]),
+    ("Thai", &["th", "tha"]),
+    ("Tagalog", &["tl", "tgl", "fil"]),
+    ("Turkish", &["tr", "tur"]),
+    ("Vietnamese", &["vi", "vie"]),
+];
+
 pub fn language_codes(code: &str) -> Vec<String> {
-    const GROUPS: &[&[&str]] = &[
-        &["en", "eng"],
-        &["sk", "slk", "slo"],
-        &["cs", "ces", "cze"],
-        &["de", "deu", "ger"],
-        &["fr", "fra", "fre"],
-        &["es", "spa"],
-        &["it", "ita"],
-        &["pl", "pol"],
-        &["pt", "por", "pob"],
-        &["ru", "rus"],
-        &["hu", "hun"],
-        &["uk", "ukr"],
-        &["nl", "nld", "dut"],
-        &["ja", "jpn"],
-        &["ko", "kor"],
-        &["zh", "zho", "chi"],
-    ];
     let code = code.trim().to_lowercase();
     let base = code.split(['-', '_']).next().unwrap_or_default();
-    match GROUPS.iter().find(|g| g.contains(&base)) {
-        Some(g) => g.iter().map(|s| s.to_string()).collect(),
+    match TONGUES.iter().find(|g| g.1.contains(&base)) {
+        Some(g) => g.1.iter().map(|s| s.to_string()).collect(),
         None if base.is_empty() => vec![],
         None => vec![base.to_string()],
     }
+}
+
+fn language(code: &str) -> (String, String) {
+    let Some(key) = language_codes(code).into_iter().next().filter(|c| !["und", "unk", "unknown"].contains(&c.as_str())) else { return (UNKNOWN.into(), "Unknown".into()) };
+    let name = TONGUES.iter().find(|t| t.1[0] == key).map_or_else(|| key.to_uppercase(), |t| t.0.into());
+    (key, name)
 }
 
 impl Core {
@@ -189,7 +231,7 @@ impl Core {
             let mpv = Mpv::open(&dll)?;
             let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
             MPV.set(Some(mpv));
-            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), lines: vec![], heard: 0.0, subtitles: vec![], picked_subtitle: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, skipped: vec![], card: 0, ready: None, card_closed: false, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
+            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), lines: vec![], heard: 0.0, subtitles: vec![], picked_subtitle: None, tongue: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, skipped: vec![], card: 0, ready: None, card_closed: false, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
         }
         Ok(self.player.as_mut().unwrap())
     }
@@ -237,12 +279,14 @@ impl Core {
             }
             Err(e) => return self.toast(e.to_string()),
         }
+        self.set_scene(&target.meta);
         self.ui.set_player_title(target.meta.name.as_str().into());
         self.ui.set_player_episode(target.episode().into());
         self.show_synopsis(&target);
         self.ui.set_player_source(format!("{}  {}", stream.addon, stream.name.replace('\n', " ")).into());
         self.ui.set_player_error("".into());
         self.ui.set_player_loading(true);
+        self.ui.set_buffering(false);
         self.ui.set_paused(false);
         self.ui.set_position(0.0);
         self.ui.set_duration(0.0);
@@ -250,7 +294,8 @@ impl Core {
         self.ui.set_clock("".into());
         self.ui.set_controls(true);
         self.ui.set_panel(0);
-        self.ui.set_addon_subs(ModelRc::default());
+        self.show_subtitles();
+        self.draw_next();
         self.ui.set_has_next(self.following().is_some());
         self.go(Page::Player);
         keep_awake(true);
@@ -380,14 +425,17 @@ impl Core {
         let Some(s) = self.player.as_mut() else { return };
         let id = s.id;
         let before = std::mem::replace(&mut s.snapshot, now.clone());
-        let (addon, chapter) = (s.picked_subtitle.is_some(), s.chapter);
+        let chapter = s.chapter;
         if let Some(e) = now.error {
             return self.playback_failed(id, e);
         }
         if !now.loaded {
             return;
         }
-        self.ui.set_player_loading(now.buffering);
+        if !now.buffering {
+            self.ui.set_player_loading(false);
+        }
+        self.ui.set_buffering(now.buffering);
         self.ui.set_paused(now.paused);
         self.ui.set_position(now.position as f32);
         self.ui.set_duration(now.duration as f32);
@@ -400,11 +448,14 @@ impl Core {
         self.show_skip(now.position, now.duration);
         self.show_card(now.position, now.duration);
         if before.tracks != now.tracks {
-            let rows = |kind: &str| ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == kind && !t.external).map(|t| TrackRow { id: t.id as i32, label: t.label.as_str().into(), selected: t.selected }).collect::<Vec<_>>()));
-            self.ui.set_audio(rows("audio"));
-            let subs = rows("sub");
-            self.ui.set_sub_off(!addon && !subs.iter().any(|t| t.selected));
-            self.ui.set_subs(subs);
+            let row = |t: &Track| {
+                let named = Some(language(&t.lang)).filter(|l| l.0 != UNKNOWN).map(|l| l.1);
+                let label = [t.title.clone(), named.clone().unwrap_or_default(), format!("Track {}", t.id)].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
+                let note: Vec<String> = named.filter(|n| *n != label).into_iter().chain([t.detail.clone()]).filter(|s| !s.is_empty()).collect();
+                TrackRow { id: t.id as i32, label: label.into(), note: note.join(" · ").into(), selected: t.selected, ..Default::default() }
+            };
+            self.ui.set_audio(ModelRc::new(VecModel::from(now.tracks.iter().filter(|t| t.kind == "audio" && !t.external).map(row).collect::<Vec<_>>())));
+            self.show_subtitles();
         }
         if before.paused != now.paused {
             keep_awake(!now.paused);
@@ -500,9 +551,23 @@ impl Core {
         self.rt.spawn(async move { drop(usenet.lock().await.take()) });
     }
 
+    fn draw_next(&mut self) {
+        self.next_random = None;
+        let Some(t) = &self.target else { return };
+        if let Some(now) = t.video.as_ref().filter(|_| self.state.shuffle.contains_key(&t.meta.id)) {
+            self.shuffled.insert(now.id.clone());
+            let next = self.state.random_episode(&t.meta, Some(&now.id), &mut self.shuffled, now_ms()).cloned();
+            self.next_random = Some((now.id.clone(), next));
+        }
+    }
+
     fn following(&self) -> Option<Target> {
         let t = self.target.as_ref()?;
-        let next = t.meta.next_video(&t.video.as_ref()?.id)?.clone();
+        let now = &t.video.as_ref()?.id;
+        let next = match &self.next_random {
+            Some((id, video)) if id == now => video.clone()?,
+            _ => t.meta.next_video(now)?.clone(),
+        };
         Some(Target { meta: t.meta.clone(), video: Some(next) })
     }
 
@@ -689,7 +754,13 @@ impl Core {
     pub fn seek(&mut self, to: f64) {
         if let Some(s) = self.player.as_mut() {
             s.ended = false;
-            s.remote.send(Command::Seek(to.max(0.0)));
+            let end = if s.snapshot.duration > 0.0 { s.snapshot.duration } else { f64::MAX };
+            let to = to.clamp(0.0, end);
+            s.remote.send(Command::Seek(to));
+            s.snapshot.position = to;
+            self.ui.set_position(to as f32);
+            let duration = s.snapshot.duration;
+            self.show_clock(to, duration);
         }
     }
 
@@ -709,22 +780,25 @@ impl Core {
     }
 
     pub fn pick_sub(&mut self, id: i64) {
+        if id < -1 {
+            return self.pick_addon_sub((-2 - id) as usize);
+        }
         self.send(Command::Subtitle((id >= 0).then_some(id)));
         if let Some(s) = self.player.as_mut() {
             s.picked_subtitle = None;
         }
         self.time_subtitles(0.0, 1.0);
-        self.show_addon_subtitles();
+        self.show_subtitles();
     }
 
-    pub fn pick_addon_sub(&mut self, i: usize) {
+    fn pick_addon_sub(&mut self, i: usize) {
         let Some(s) = self.player.as_mut() else { return };
         let Some(sub) = s.subtitles.get(i).cloned() else { return };
         s.picked_subtitle = Some(i);
         s.remote.send(Command::AddSubtitle(sub.url, sub.lang));
         let direct = matches!(s.stream.as_ref().map(|s| &s.source), Some(Source::Direct(_)));
         self.time_subtitles(0.0, 1.0);
-        self.show_addon_subtitles();
+        self.show_subtitles();
         if direct && !self.state.no_sub_sync {
             self.sync_subtitles(false);
         }
@@ -753,7 +827,7 @@ impl Core {
         let Some(s) = self.player.as_mut() else { return };
         s.chapter = at;
         let all = &s.snapshot.chapters;
-        let rows: Vec<TrackRow> = all.iter().enumerate().map(|(i, c)| TrackRow { id: i as i32, label: format!("{}  {}", time(c.0), c.1).into(), selected: at == Some(i) }).collect();
+        let rows: Vec<TrackRow> = all.iter().enumerate().map(|(i, c)| TrackRow { id: i as i32, label: format!("{}  {}", time(c.0), c.1).into(), selected: at == Some(i), ..Default::default() }).collect();
         self.ui.set_chapters(ModelRc::new(VecModel::from(rows)));
     }
 
@@ -835,7 +909,8 @@ impl Core {
             .enumerate()
             .map(|(i, t)| {
                 let names: Vec<slint::SharedString> = t.options.iter().map(|o| o.0.into()).collect();
-                TuneRow { id: i as i32, panel: t.panel, title: t.title.into(), options: ModelRc::new(VecModel::from(names)), picked: tune::chosen(t, &self.state.tunes) as i32 }
+                let colors: Vec<slint::Color> = t.options.iter().filter_map(|o| u32::from_str_radix(o.1.first()?.1.strip_prefix('#').filter(|c| c.len() == 6)?, 16).ok()).map(|c| slint::Color::from_argb_encoded(0xff00_0000 | c)).collect();
+                TuneRow { id: i as i32, colors: ModelRc::new(VecModel::from(colors)), panel: t.panel, title: t.title.into(), options: ModelRc::new(VecModel::from(names)), picked: tune::chosen(t, &self.state.tunes) as i32 }
             })
             .collect();
         self.ui.set_tunes(ModelRc::new(VecModel::from(rows)));
@@ -923,7 +998,7 @@ impl Core {
         let from = near.saturating_sub(40);
         let shown = &lines[from..lines.len().min(near + 41)];
         s.lines = shown.iter().map(|l| l.0).collect();
-        let rows: Vec<TrackRow> = shown.iter().enumerate().map(|(i, l)| TrackRow { id: i as i32, label: format!("{}  {}", time(l.0), l.1).into(), selected: from + i == near }).collect();
+        let rows: Vec<TrackRow> = shown.iter().enumerate().map(|(i, l)| TrackRow { id: i as i32, label: format!("{}  {}", time(l.0), l.1).into(), selected: from + i == near, ..Default::default() }).collect();
         self.ui.set_near_line((near - from) as i32);
         self.ui.set_lines(ModelRc::new(VecModel::from(rows)));
     }
@@ -951,18 +1026,66 @@ impl Core {
     }
 
     pub fn set_addon_subtitles(&mut self, id: u64, all: Vec<Subtitle>) {
-        let all = preferred(all, &self.state.sub_lang, 40);
         let Some(s) = self.player.as_mut().filter(|s| s.id == id) else { return };
-        s.subtitles = all;
-        self.show_addon_subtitles();
+        let mut seen = HashSet::new();
+        s.subtitles = all.into_iter().filter(|x| seen.insert(x.url.clone())).collect();
+        self.show_subtitles();
     }
 
-    fn show_addon_subtitles(&mut self) {
+    pub fn open_subtitles(&mut self) {
+        if let Some(s) = self.player.as_mut() {
+            s.tongue = None;
+        }
+        self.show_subtitles();
+    }
+
+    pub fn pick_tongue(&mut self, i: usize) {
+        let Some(key) = self.tongues().get(i).cloned() else { return };
+        let off = key == OFF;
+        if let Some(s) = self.player.as_mut() {
+            s.tongue = Some(key);
+        }
+        if off { self.pick_sub(-1) } else { self.show_subtitles() }
+    }
+
+    fn subtitle_rows(&self) -> Vec<(String, TrackRow)> {
+        let Some(s) = self.player.as_ref() else { return vec![] };
+        let own = s.snapshot.tracks.iter().filter(|t| t.kind == "sub" && !t.external).map(|t| {
+            let (key, name) = language(&t.lang);
+            let label = if t.title.is_empty() { name } else { t.title.clone() };
+            (key, TrackRow { id: t.id as i32, label: label.into(), note: t.detail.as_str().into(), chip: "Built-in".into(), selected: t.selected && s.picked_subtitle.is_none() })
+        });
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        let added = s.subtitles.iter().enumerate().map(|(i, x)| {
+            let (key, name) = language(&x.lang);
+            let n = seen.entry(key.clone()).or_default();
+            *n += 1;
+            let label = if *n == 1 { name } else { format!("{name} {n}") };
+            let chip = if x.addon.is_empty() { "Addon" } else { &x.addon };
+            (key, TrackRow { id: -2 - i as i32, label: label.into(), chip: chip.into(), selected: s.picked_subtitle == Some(i), ..Default::default() })
+        });
+        own.chain(added.collect::<Vec<_>>()).collect()
+    }
+
+    fn tongues(&self) -> Vec<String> {
+        let wanted = language_codes(&self.state.sub_lang);
+        let keys: BTreeSet<(bool, String)> = self.subtitle_rows().into_iter().map(|r| (!wanted.contains(&r.0), r.0)).collect();
+        [OFF.to_string()].into_iter().chain(keys.into_iter().map(|k| k.1)).collect()
+    }
+
+    fn show_subtitles(&mut self) {
         let Some(s) = self.player.as_ref() else { return };
-        let rows: Vec<TrackRow> = s.subtitles.iter().enumerate().map(|(i, x)| TrackRow { id: i as i32, label: format!("{} {}", x.lang, i + 1).into(), selected: s.picked_subtitle == Some(i) }).collect();
-        let addon = s.picked_subtitle.is_some();
-        self.ui.set_addon_picked(addon);
-        self.ui.set_sub_off(!addon && !s.snapshot.tracks.iter().any(|t| t.kind == "sub" && t.selected));
-        self.ui.set_addon_subs(ModelRc::new(VecModel::from(rows)));
+        let (rows, keys) = (self.subtitle_rows(), self.tongues());
+        let open = s.tongue.clone().filter(|k| keys.contains(k)).or_else(|| rows.iter().find(|r| r.1.selected).map(|r| r.0.clone())).unwrap_or_default();
+        let tongues: Vec<TrackRow> = keys.iter().enumerate().map(|(i, k)| {
+            let count = rows.iter().filter(|r| r.0 == *k).count();
+            let label = match k.as_str() { OFF => "Off".into(), UNKNOWN => "Unknown".into(), k => language(k).1 };
+            TrackRow { id: i as i32, label: label.into(), chip: if count > 0 { count.to_string().into() } else { "".into() }, selected: *k == open, ..Default::default() }
+        }).collect();
+        let shown: Vec<TrackRow> = rows.into_iter().filter(|r| r.0 == open).map(|r| r.1).collect();
+        self.ui.set_addon_picked(s.picked_subtitle.is_some());
+        self.ui.set_sub_picked(shown.iter().any(|r| r.selected));
+        self.ui.set_tongues(ModelRc::new(VecModel::from(tongues)));
+        self.ui.set_subs(ModelRc::new(VecModel::from(shown)));
     }
 }

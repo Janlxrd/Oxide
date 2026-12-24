@@ -19,12 +19,17 @@ use crate::core::{Core, with};
 use nuvio::startup;
 use nuvio::store::State;
 use slint::ComponentHandle;
+use slint::winit_030::winit::{dpi::PhysicalPosition, platform::windows::WindowAttributesExtWindows};
 
 fn main() -> anyhow::Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?;
+    let testing = std::env::var_os("NUVIO_RS_OFFSCREEN").is_some();
     slint::BackendSelector::new()
         .require_opengl()
-        .with_winit_window_attributes_hook(|w| w.with_transparent(false))
+        .with_winit_window_attributes_hook(move |w| {
+            let w = w.with_transparent(false);
+            if testing { w.with_active(false).with_skip_taskbar(true).with_position(PhysicalPosition::new(-6000, 0)) } else { w }
+        })
         .select()?;
     let ui = App::new()?;
     let dir = nuvio::store::data_dir();
@@ -35,8 +40,9 @@ fn main() -> anyhow::Result<()> {
     Core::install(ui.clone_strong(), rt.handle().clone(), dir, state)?;
     wire(&ui);
     with(Core::start);
+    screen::watch_pointer(&ui);
     ui.window().set_size(slint::LogicalSize::new(1280., 760.));
-    ui.window().set_maximized(true);
+    ui.window().set_maximized(!testing);
     first.watch(|| {
         let _ = slint::invoke_from_event_loop(general::open_window);
     });
@@ -81,6 +87,8 @@ fn wire(ui: &App) {
     ui.on_open_shelf(|i| with(|c| c.open_shelf(i as usize)));
     ui.on_set_tmdb_key(|k| with(|c| c.set_tmdb_key(&k)));
     ui.on_search(|q| with(|c| c.search(q.trim())));
+    ui.on_open_maker(|label, name| with(|c| c.open_maker(&label, &name)));
+    ui.on_set_shuffle(|i| with(|c| c.set_shuffle(i)));
     ui.on_open_cast(|i| with(|c| c.open_cast(i as usize)));
     ui.on_open_trailer(|i| with(|c| c.open_trailer(i as usize)));
     ui.on_play_details(|| with(Core::play_details));
@@ -144,7 +152,8 @@ fn wire(ui: &App) {
     ui.on_set_volume(|v| with(|c| c.set_volume(v as f64)));
     ui.on_pick_audio(|i| with(|c| c.pick_audio(i as i64)));
     ui.on_pick_sub(|i| with(|c| c.pick_sub(i as i64)));
-    ui.on_pick_addon_sub(|i| with(|c| c.pick_addon_sub(i as usize)));
+    ui.on_pick_tongue(|i| with(|c| c.pick_tongue(i as usize)));
+    ui.on_open_subtitles(|| with(Core::open_subtitles));
     ui.on_shift_subs(|by| with(|c| c.shift_subtitles(by as f64)));
     ui.on_shift_audio(|by| with(|c| c.shift_audio(by as f64)));
     ui.on_pick_tune(|row, option| with(|c| c.pick_tune(row as usize, option as usize)));

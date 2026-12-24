@@ -42,6 +42,7 @@ const INDEX: &[(usize, &str, &str)] = &[
     (3, "Movies or Series after row names", "catalog type"),
     (3, "Hide titles that aren't out yet", "unreleased upcoming"),
     (3, "Poster size", "card width big small"),
+    (3, "Landscape posters", "wide backdrop card shape"),
     (3, "Poster corners", "card radius round"),
     (3, "Show Continue Watching", "resume"),
     (3, "Order", "continue watching sort upcoming"),

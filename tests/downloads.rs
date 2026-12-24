@@ -120,7 +120,7 @@ async fn subtitles_are_checked_before_saving() {
     let (good, _) = serve(|_, _| ("200 X".into(), b"1\n00:00:01,000 --> 00:00:02,000\nHi".to_vec())).await;
     let (bad, _) = serve(|_, _| ("200 X".into(), b"<html>".to_vec())).await;
     let (dir, d) = setup("subs", &good);
-    let sub = |url: &str| Subtitle { url: url.into(), lang: "eng".into() };
+    let sub = |url: &str| Subtitle { url: url.into(), lang: "eng".into(), addon: String::new() };
     let got = save_subtitles(&client().unwrap(), &d.path(&dir), vec![sub(&bad), sub(&good)]).await;
     assert_eq!(got.len(), 1);
     assert!(got[0].url.ends_with("1.srt") && PathBuf::from(&got[0].url).exists());

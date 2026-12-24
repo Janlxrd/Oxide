@@ -302,7 +302,7 @@ impl Client {
 
     pub async fn subtitles(&self, m: &Manifest, kind: &str, id: &str) -> Result<Vec<Subtitle>> {
         let v = self.get(&resource_url(&m.url, "subtitles", kind, id, &[]), 20).await?;
-        Ok(list(&v, "subtitles").iter().filter_map(Subtitle::parse).collect())
+        Ok(list(&v, "subtitles").iter().filter_map(Subtitle::parse).map(|s| Subtitle { addon: m.name.clone(), ..s }).collect())
     }
 }
 

@@ -11,6 +11,7 @@ pub const CONTINUE: &str = "continue";
 pub const UPCOMING: &str = "upcoming";
 const BANNER_LISTS: usize = 2;
 const POSTERS: [f32; 4] = [146., 176., 206., 236.];
+const LANDSCAPE: f32 = 1.64;
 const CORNERS: [f32; 5] = [0., 4., 8., 12., 18.];
 
 enum Source {
@@ -289,7 +290,10 @@ impl Core {
         let (size, corners) = (h.poster.unwrap_or(1).min(3), h.corners.unwrap_or(3).min(4));
         self.ui.set_poster_size(size as i32);
         self.ui.set_poster_corners(corners as i32);
-        self.ui.global::<Theme>().set_poster(POSTERS[size]);
+        self.ui.set_landscape(h.landscape);
+        let (wide, tall) = self.poster_size();
+        self.ui.global::<Theme>().set_poster(wide);
+        self.ui.global::<Theme>().set_tall(tall / wide);
         self.ui.global::<Theme>().set_round(CORNERS[corners]);
         let rows = self.home_rows();
         let pins: Vec<bool> = rows.iter().map(Row::pinned).collect();
@@ -387,6 +391,7 @@ impl Core {
             "spoilers" => h.hide_spoilers = on,
             "poster" => h.poster = Some(n),
             "corners" => h.corners = Some(n),
+            "landscape" => h.landscape = on,
             "notify" => h.notify = on,
             "kind" => {
                 self.state.hide_type = !on;
@@ -408,6 +413,7 @@ impl Core {
         match what {
             "banner" => self.pick_heroes(),
             "notify" => self.announce(),
+            "landscape" => self.redraw_covers(),
             _ => self.refresh_continue(),
         }
     }
@@ -418,7 +424,29 @@ impl Core {
         } else if row.tall > 0.0 {
             row.tall + 100.0
         } else {
-            POSTERS[self.state.home.poster.unwrap_or(1).min(3)] * 1.48 + 113.5
+            self.poster_size().1 + 113.5
+        }
+    }
+
+    fn poster_size(&self) -> (f32, f32) {
+        let wide = POSTERS[self.state.home.poster.unwrap_or(1).min(3)];
+        if self.state.home.landscape { (wide * LANDSCAPE, wide * LANDSCAPE * 0.5625) } else { (wide, wide * 1.48) }
+    }
+
+    fn redraw_covers(&mut self) {
+        for which in [Which::Home, Which::Search, Which::Library] {
+            for i in 0..self.feed(which).lines.len() {
+                let line = &mut self.feed(which).lines[i];
+                if line.key == CONTINUE || line.key == UPCOMING || !line.covers.is_empty() {
+                    continue;
+                }
+                line.images = false;
+                let blank: Vec<Poster> = line.items.iter().map(|p| Poster { image: Default::default(), ready: false, ..p }).collect();
+                line.items.set_vec(blank);
+                if !matches!(which, Which::Home) || i < 6 {
+                    self.load_images(which, i);
+                }
+            }
         }
     }
 }

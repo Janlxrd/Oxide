@@ -107,6 +107,8 @@ pub enum Slot {
     Season(u64, i64),
     Backdrop(u64),
     Logo(u64),
+    Scene(String),
+    SceneLogo(String),
     Menu(u64),
     Behind(u64),
     Download(String),
@@ -215,6 +217,9 @@ pub struct Core {
     pub update: Option<Update>,
     setup: Option<PathBuf>,
     pub draft: Option<Draft>,
+    scene: String,
+    pub shuffled: HashSet<String>,
+    pub next_random: Option<(String, Option<Video>)>,
     pub transfer: Option<tokio::task::JoinHandle<()>>,
     pub players: Vec<PathBuf>,
     pub outside: Option<(u64, PathBuf)>,
@@ -448,6 +453,9 @@ impl Core {
             update: None,
             setup: None,
             draft: None,
+            scene: String::new(),
+            shuffled: HashSet::new(),
+            next_random: None,
             transfer: None,
             players: vec![],
             outside: None,
@@ -718,6 +726,13 @@ impl Core {
                 }
                 Page::Details
             }
+            Stop::Folder(place) => {
+                self.ui.set_page(Page::Folder);
+                if self.folder.place != place {
+                    self.show_place(place);
+                }
+                Page::Folder
+            }
             Stop::Person(id, name) => {
                 if self.person.as_ref().is_none_or(|p| p.0 != id) {
                     self.show_person(id, &name);
@@ -762,6 +777,12 @@ impl Core {
 
     pub fn image(&self, url: Option<&String>, size: (u32, u32), slot: Slot) {
         self.first_image(url.cloned().into_iter().collect(), size, slot);
+    }
+
+    pub fn cover(&self, m: &Meta, slot: Slot) {
+        let wide = m.background.as_ref().filter(|_| self.state.home.landscape).map(|u| u.replace("/t/p/w1280/", "/t/p/w780/"));
+        let size = if self.state.home.landscape { (480, 270) } else { POSTER };
+        self.first_image(wide.into_iter().chain(m.poster.clone()).collect(), size, slot);
     }
 
     pub fn first_image(&self, urls: Vec<String>, size: (u32, u32), slot: Slot) {
@@ -851,6 +872,14 @@ impl Core {
             Slot::Logo(id) if id == self.detail_gen => {
                 self.ui.set_logo(picture(p));
                 self.ui.set_has_logo(true);
+            }
+            Slot::Scene(id) if id == self.scene => {
+                self.ui.set_scene(picture(p));
+                self.ui.set_has_scene(true);
+            }
+            Slot::SceneLogo(id) if id == self.scene => {
+                self.ui.set_scene_logo(picture(p));
+                self.ui.set_has_scene_logo(true);
             }
             Slot::Download(id) => self.place_download(&id, p),
             Slot::Cover(id) if self.folder.is(id) => {
@@ -1067,9 +1096,9 @@ impl Core {
             }
             return;
         }
-        let urls: Vec<_> = line.metas.iter().map(|m| m.poster.clone()).collect();
-        for (n, url) in urls.iter().enumerate() {
-            self.image(url.as_ref(), POSTER, Slot::Feed(which, key.clone(), n));
+        let metas = line.metas.clone();
+        for (n, m) in metas.iter().enumerate() {
+            self.cover(m, Slot::Feed(which, key.clone(), n));
         }
     }
 
@@ -1159,7 +1188,7 @@ impl Core {
         self.grid_gen = self.next_gen();
         self.grid.set_vec(metas.iter().map(|m| poster(m, &self.state)).collect::<Vec<_>>());
         for (i, m) in metas.iter().enumerate() {
-            self.image(m.poster.as_ref(), POSTER, Slot::Grid(self.grid_gen, i));
+            self.cover(m, Slot::Grid(self.grid_gen, i));
         }
         self.grid_metas = metas;
         self.ui.set_grid_title(self.library.rows.row_data(row).map(|r| r.title).unwrap_or_default());
@@ -1207,7 +1236,7 @@ impl Core {
                         let hide = core.state.home.hide_unreleased;
                         for m in fresh.iter().filter(|m| !hide || !calendar::unreleased(m, now_ms())) {
                             core.grid.push(poster(m, &core.state));
-                            core.image(m.poster.as_ref(), POSTER, Slot::Grid(id, core.grid.row_count() - 1));
+                            core.cover(m, Slot::Grid(id, core.grid.row_count() - 1));
                         }
                     }
                     Err(e) => core.toast(format!("Couldn't load this list: {e}")),
@@ -1360,8 +1389,10 @@ impl Core {
         let next = self.next_up();
         let id = next.as_ref().map_or(&meta.id, |v| &v.id);
         let resume = self.state.progress.get(id).is_some_and(|p| p.position_ms > 0 && !p.finished());
+        self.ui.set_shuffle(self.state.shuffle.get(&meta.id).map_or(0, |all| 1 + *all as i32));
         let verb = if resume { "Resume" } else { "Play" };
         let action = match &next {
+            Some(_) if self.state.shuffle.contains_key(&meta.id) => "Shuffle".into(),
             Some(v) => format!("{verb} S{} E{}", v.season, v.episode),
             None if meta.kind == "series" => String::new(),
             None => verb.to_string(),
@@ -1699,8 +1730,22 @@ impl Core {
 
     pub fn play_details(&mut self) {
         let Some(meta) = self.detail.clone() else { return };
-        let video = self.next_up();
+        let shuffled = self.state.shuffle.contains_key(&meta.id);
+        let video = if shuffled { self.state.random_episode(&meta, None, &mut self.shuffled, now_ms()).cloned() } else { self.next_up() };
+        if shuffled && video.is_none() {
+            return self.toast("You've watched every episode. Pick Shuffle all to go through them again.");
+        }
         self.open_streams(Target { meta, video }, false);
+    }
+
+    pub fn set_shuffle(&mut self, i: i32) {
+        let Some(id) = self.detail.as_ref().map(|m| m.id.clone()) else { return };
+        match i {
+            0 => self.state.shuffle.remove(&id),
+            _ => self.state.shuffle.insert(id, i == 2),
+        };
+        self.save();
+        self.show_details();
     }
 
     pub fn play_episode(&mut self, id: &str) {
@@ -1734,7 +1779,37 @@ impl Core {
         }
     }
 
+    pub fn set_scene(&mut self, meta: &Meta) {
+        if self.scene == meta.id {
+            return;
+        }
+        self.scene = meta.id.clone();
+        self.ui.set_scene_title(meta.name.as_str().into());
+        self.ui.set_has_scene(false);
+        self.ui.set_has_scene_logo(false);
+        if self.detail.as_ref().is_some_and(|m| m.id == meta.id) && self.ui.get_has_backdrop() {
+            self.ui.set_scene(self.ui.get_backdrop());
+            self.ui.set_has_scene(true);
+        }
+        let full = self.known_meta(&meta.kind, &meta.id);
+        self.draw_scene(full.as_deref().unwrap_or(meta));
+        if full.is_none() {
+            let (client, manifests, dir, kind, id) = (self.client.clone(), self.state.manifests(), self.dir.clone(), meta.kind.clone(), meta.id.clone());
+            self.rt.spawn(async move {
+                if let Ok(meta) = find_meta(&client, &manifests, &dir, &kind, &id).await {
+                    post(move |c| c.draw_scene(&meta));
+                }
+            });
+        }
+    }
+
+    fn draw_scene(&self, meta: &Meta) {
+        self.image(meta.background.as_ref().or(meta.poster.as_ref()), SCREEN, Slot::Scene(meta.id.clone()));
+        self.image(meta.logo.as_ref(), (1000, 300), Slot::SceneLogo(meta.id.clone()));
+    }
+
     fn list_streams(&mut self, target: Target) {
+        self.set_scene(&target.meta);
         self.stream_gen = self.next_gen();
         let id = self.stream_gen;
         self.ui.set_streams_title(target.episode().into());

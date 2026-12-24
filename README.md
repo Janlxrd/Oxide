@@ -19,11 +19,13 @@ Oxide has fewer features, which is part of the difference.
 ## What it does
 
 - Home with Continue Watching and your addon catalogs, search, details, and library
-- Reorder, rename and hide the rows on Home, pick the lists for the banner, and set the poster size and corners
+- Reorder, rename and hide the rows on Home, pick the lists for the banner, and set the poster size, shape and corners
 - A calendar of new episodes for the shows you save or watch, and Windows notifications when an episode is out
 - Your Nuvio collections on Home. You can create, edit, reorder and delete them in Settings
 - Season posters on series pages, with a switch to a plain list
 - Cast photos and pages, trailers, similar titles and the rest of a film series on the details page. Trailers open on YouTube in your browser
+- Shuffle a series, with only unwatched episodes or all of them
+- Pages for studios and networks (needs a TMDB key)
 - A preview card when you rest the mouse on a poster
 - Streams from your Stremio addons, played with mpv, with tags for quality, source, audio and size
 - Sort and filter sources by quality, size, language, codec and more, or let Oxide pick one when you press Play

@@ -37,6 +37,14 @@ pub struct About {
     pub series: String,
     pub films: Vec<Meta>,
     pub alike: Vec<Meta>,
+    pub makers: Vec<Maker>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Maker {
+    pub id: i64,
+    pub name: String,
+    pub network: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -175,6 +183,7 @@ fn read(v: &Value, tv: bool) -> About {
     let crew = crew(v, credits, tv);
     let named = |key: &str| join(list(v, key).iter().filter_map(|x| text(x, "name")).collect());
     let role = |role: &str| join(crew.iter().filter(|p| p.role == role).map(|p| p.name.clone()).collect());
+    let makers = |key: &str, network: bool| list(v, key).iter().filter_map(|x| Some(Maker { id: int(x, "id")?, name: text(x, "name")?, network })).take(4).collect::<Vec<_>>();
     let language = text(v, "original_language").unwrap_or_default();
     let language = list(v, "spoken_languages").iter().find(|l| text(l, "iso_639_1").as_deref() == Some(&language)).and_then(|l| text(l, "english_name")).unwrap_or_default();
     About {
@@ -192,6 +201,7 @@ fn read(v: &Value, tv: bool) -> About {
         people: people(&crew, cast(credits)),
         trailers: videos(&v["videos"], None),
         alike: list(&v["recommendations"], "results").iter().filter_map(|x| collections::meta(x, tv)).take(12).collect(),
+        makers: [makers("networks", true), makers("production_companies", false)].concat(),
         ..Default::default()
     }
 }
@@ -302,7 +312,7 @@ mod tests {
     fn reads_a_movie() {
         let v = json!({
             "status": "Released", "original_language": "fr", "spoken_languages": [{"iso_639_1": "en", "english_name": "English"}, {"iso_639_1": "fr", "english_name": "French"}],
-            "production_companies": [{"name": "A24"}], "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": ""}, {"certification": "R"}]}]},
+            "production_companies": [{"id": 41077, "name": "A24"}], "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": ""}, {"certification": "R"}]}]},
             "credits": {
                 "crew": [{"id": 9, "name": "Di", "job": "Screenplay"}, {"id": 1, "name": "Cy", "job": "Director"}, {"id": 2, "name": "Ed", "job": "Art Director"}],
                 "cast": [{"id": 3, "name": "Ann", "character": "Boss", "profile_path": "/a.jpg"}, {"id": 3, "name": "Ann", "character": "Boss"}, {"id": 1, "name": "Cy", "character": "Man"}],

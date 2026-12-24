@@ -495,15 +495,15 @@ component Track inherits Rectangle {
     a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
-component Shift inherits HorizontalLayout {
-    in property <string> value;
-    callback moved(float);
-    spacing: 8 * Theme.u;
-    Text { text: "Delay"; color: Theme.dim; font-size: 14.5 * Theme.u; vertical-alignment: center; }
-    Text { text: value; color: Theme.text; font-size: 14.5 * Theme.u; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-    Btn { text: "Earlier"; clicked => { root.moved(-0.1); } }
-    Btn { text: "Later"; clicked => { root.moved(0.1); } }
-    Btn { text: "Reset"; clicked => { root.moved(0); } }
+component Step inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: 40 * Theme.u;
+    height: self.width;
+    border-radius: 12 * Theme.u;
+    background: a.has-hover ? #ffffff24 : #ffffff14;
+    Text { text: root.text; color: white; font-size: 20 * Theme.u; font-weight: 600; }
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 component PipButton inherits Rectangle {
@@ -519,16 +519,106 @@ component PipButton inherits Rectangle {
     area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
+component TrackRail inherits Rectangle {
+    in property <string> head;
+    in property <string> title;
+    property <length> top: 46 * Theme.u;
+    TouchArea { height: min(parent.height, pane.y + 16 * Theme.u + list.preferred-height); y: 0; }
+    if head != "" : Text { y: 0; x: 0; text: head; color: white; font-size: 28 * Theme.u; font-weight: 500; }
+    if title != "" : Text { y: top; x: 0; text: title; color: Theme.dim; font-size: 14 * Theme.u; font-weight: 600; }
+    pane := ScrollView {
+        x: 0;
+        y: top + (title != "" ? 28 * Theme.u : 0px);
+        height: parent.height - self.y;
+        content-width: self.visible-width;
+        content-height: list.preferred-height;
+        list := VerticalLayout {
+            width: parent.visible-width;
+            height: self.preferred-height;
+            padding-top: 8 * Theme.u;
+            padding-bottom: 8 * Theme.u;
+            padding-right: 8 * Theme.u;
+            spacing: 4 * Theme.u;
+            @children
+        }
+    }
+}
+
+component RailRow inherits Rectangle {
+    in property <TrackRow> track;
+    in property <bool> counted;
+    callback clicked;
+    property <color> ink: track.selected ? Theme.on : #ffffffeb;
+    height: max(42 * Theme.u, copy.preferred-height);
+    border-radius: 12 * Theme.u;
+    background: track.selected ? (a.has-hover ? Theme.bright : Theme.accent) : a.has-hover ? #ffffff14 : transparent;
+    a := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 12 * Theme.u;
+        padding-right: 12 * Theme.u;
+        spacing: 12 * Theme.u;
+        copy := VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            padding-top: 9 * Theme.u;
+            padding-bottom: 9 * Theme.u;
+            spacing: 6 * Theme.u;
+            if track.chip != "" && !counted : HorizontalLayout { alignment: start; Rectangle {
+                height: 20 * Theme.u;
+                border-radius: self.height / 2;
+                background: track.selected ? #ffffff24 : #ffffff14;
+                HorizontalLayout { padding-left: 8 * Theme.u; padding-right: 8 * Theme.u; Text { text: track.chip; color: ink.with-alpha(0.78); font-size: 11 * Theme.u; vertical-alignment: center; overflow: elide; } }
+            } }
+            Text { text: track.label; color: ink; font-size: 16 * Theme.u; font-weight: track.selected ? 700 : 400; overflow: elide; }
+            if track.note != "" : Text { text: track.note; color: track.selected ? ink.with-alpha(0.82) : Theme.dim; font-size: 12 * Theme.u; overflow: elide; }
+        }
+        if counted && track.chip != "" : Mid { Rectangle {
+            height: 20 * Theme.u;
+            width: count.preferred-width + 16 * Theme.u;
+            border-radius: self.height / 2;
+            background: track.selected ? #ffffff2e : Theme.accent.with-alpha(0.85);
+            count := Text { text: track.chip; color: Theme.on; font-size: 11 * Theme.u; font-weight: 600; }
+        } }
+        if !counted && track.selected : Mid { Icon { source: @image-url("img/check.svg"); size: 20 * Theme.u; colorize: ink; } }
+    }
+}
+
+component Stepper inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> resets;
+    callback moved(int);
+    spacing: 10 * Theme.u;
+    Text { text: label; color: white; font-size: 14 * Theme.u; font-weight: 500; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8 * Theme.u;
+        Step { text: "-"; clicked => { root.moved(-1); } }
+        Rectangle { width: 84 * Theme.u; border-radius: 12 * Theme.u; background: #ffffff0f; Text { text: value; color: white; font-size: 14 * Theme.u; font-weight: 500; } }
+        Step { text: "+"; clicked => { root.moved(1); } }
+        if resets : Btn { text: "Reset"; clicked => { root.moved(0); } }
+    }
+}
+
 component Choice inherits VerticalLayout {
     in property <TuneRow> tune;
     callback picked(int);
     spacing: 6 * Theme.u;
-    padding-bottom: 6 * Theme.u;
+    padding-bottom: 14 * Theme.u;
     Text { text: tune.title; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; }
     HorizontalLayout {
         alignment: start;
         spacing: 6 * Theme.u;
-        for name[i] in tune.options : Btn { text: name; height: 34 * Theme.u; primary: i == tune.picked; clicked => { root.picked(i); } }
+        for name[i] in tune.colors.length > 0 ? [] : tune.options : Btn { text: name; height: 34 * Theme.u; primary: i == tune.picked; clicked => { root.picked(i); } }
+        for shade[i] in tune.colors : Rectangle {
+            width: 32 * Theme.u;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: 2 * Theme.u;
+            border-color: i == tune.picked ? Theme.accent : #ffffff38;
+            background: shade;
+            TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
+        }
     }
 }
 
@@ -593,11 +683,19 @@ export component App inherits Window {
     in property <[FeedRow]> person-rows;
     in-out property <PersonView> person;
     callback open-cast(int);
+    callback open-maker(string, string);
+    callback set-shuffle(int);
+    in property <int> shuffle;
     callback open-trailer(int);
     in property <image> backdrop;
     in property <bool> has-backdrop;
     in property <image> logo;
     in property <bool> has-logo;
+    in property <image> scene;
+    in property <bool> has-scene;
+    in property <image> scene-logo;
+    in property <bool> has-scene-logo;
+    in property <string> scene-title;
     in property <[Season]> seasons;
     in property <bool> season-posters;
     in property <bool> season-text;
@@ -667,6 +765,7 @@ export component App inherits Window {
     in property <bool> notify;
     in property <int> poster-size;
     in property <int> poster-corners;
+    in property <bool> landscape;
     in property <[string]> week-days;
     in property <[DayCell]> day-cells;
     in property <[AirRow]> airing;
@@ -722,6 +821,7 @@ export component App inherits Window {
     in property <string> player-episode;
     in property <string> player-source;
     in property <bool> player-loading;
+    in property <bool> buffering;
     in property <string> player-error;
     in property <bool> paused;
     in property <string> player-synopsis;
@@ -732,8 +832,8 @@ export component App inherits Window {
     in property <float> volume;
     in property <[TrackRow]> audio;
     in property <[TrackRow]> subs;
-    in property <[TrackRow]> addon-subs;
-    in property <bool> sub-off;
+    in property <[TrackRow]> tongues;
+    in property <bool> sub-picked;
     in property <string> sub-delay;
     in property <bool> syncing;
     in property <bool> addon-picked;
@@ -868,10 +968,16 @@ export component App inherits Window {
     callback set-volume(float);
     callback pick-audio(int);
     callback pick-sub(int);
-    callback pick-addon-sub(int);
+    callback pick-tongue(int);
+    callback open-subtitles;
     callback next-episode;
     callback controls-moved;
     changed controls => { root.controls-moved(); }
+    callback show-pointer(bool);
+    in-out property <int> stirs;
+    property <bool> at-rest;
+    property <bool> aimed: page != Page.player || pip || player-error != "" || (controls && !at-rest);
+    changed aimed => { root.show-pointer(aimed); }
 
     property <length> ww: self.width;
     property <length> wh: self.height;
@@ -1254,6 +1360,7 @@ export component App inherits Window {
                             Setting { icon: @image-url("img/library.svg"); title: "Movies or Series after row names"; Mid { Toggle { on: show-kind; toggled(v) => { root.set-home("kind", v ? 1 : 0); } } } }
                             Setting { icon: @image-url("img/calendar.svg"); title: "Hide titles that aren't out yet"; Mid { Toggle { on: hide-unreleased; toggled(v) => { root.set-home("unreleased", v ? 1 : 0); } } } }
                             Setting { icon: @image-url("img/fullscreen.svg"); title: "Poster size"; Mid { Dropdown { options: ["Small", "Medium", "Large", "Extra large"]; current: poster-size; picked(i) => { root.set-home("poster", i); } } } }
+                            Setting { icon: @image-url("img/pip.svg"); title: "Landscape posters"; detail: "Shows the wide backdrop instead of the poster."; Mid { Toggle { on: landscape; toggled(v) => { root.set-home("landscape", v ? 1 : 0); } } } }
                             Setting { icon: @image-url("img/fullscreen-exit.svg"); title: "Poster corners"; last: true; Mid { Dropdown { options: ["Sharp", "Subtle", "Classic", "Rounded", "Pill"]; current: poster-corners; picked(i) => { root.set-home("corners", i); } } } }
                         }
                         Labeled { text: "Continue Watching"; }
@@ -1505,7 +1612,7 @@ export component App inherits Window {
 
     if page == Page.details || page == Page.streams : Rectangle {
         background: Theme.bg;
-        if has-backdrop : Image { width: 100%; height: 100%; source: backdrop; image-fit: cover; }
+        if page == Page.streams ? has-scene : has-backdrop : Image { width: 100%; height: 100%; source: page == Page.streams ? scene : backdrop; image-fit: cover; }
     }
 
     if page == Page.details : Rectangle {
@@ -1544,6 +1651,7 @@ export component App inherits Window {
                     spacing: 12 * Theme.u;
                     if details.action != "" : Pill { play: true; text: details.action; text-size: 17 * Theme.u; height: 56 * Theme.u; width: 452 * Theme.u; clicked => { root.play-details(); } }
                     Round { size: 56 * Theme.u; background: #2a2526; icon: details.saved ? @image-url("img/check.svg") : @image-url("img/add.svg"); clicked => { root.toggle-library(); } }
+                    if details.action != "" && details.kind == "series" : Dropdown { height: 56 * Theme.u; border-radius: self.height / 2; options: ["Shuffle off", "Shuffle unwatched", "Shuffle all"]; current: shuffle; picked(i) => { root.set-shuffle(i); } }
                 }
             }
             rest := VerticalLayout {
@@ -1631,7 +1739,12 @@ export component App inherits Window {
                     spacing: 8 * Theme.u;
                     for f in facts-table : HorizontalLayout {
                         Text { width: 130 * Theme.u; text: f.label; color: Theme.dim; font-size: 15 * Theme.u; }
-                        Text { text: f.text; color: Theme.text; font-size: 15 * Theme.u; wrap: word-wrap; }
+                        if f.links.length == 0 || !tmdb-saved : Text { text: f.text; color: Theme.text; font-size: 15 * Theme.u; wrap: word-wrap; }
+                        if f.links.length > 0 && tmdb-saved : HorizontalLayout {
+                            alignment: start;
+                            spacing: 8 * Theme.u;
+                            for name in f.links : Btn { height: 32 * Theme.u; text: name; clicked => { root.open-maker(f.label, name); } }
+                        }
                     }
                 }
                 for r in about-rows : FeedLine { pad: pad; feed: r; title-size: 28 * Theme.u; title-weight: 700; open(p) => { root.open(p); } }
@@ -1682,8 +1795,8 @@ export component App inherits Window {
             width: panel-x - 80 * Theme.u;
             alignment: center;
             spacing: 18 * Theme.u;
-            if has-logo : HorizontalLayout { alignment: center; Image { source: logo; height: 130 * Theme.u; width: min(panel-x - 80 * Theme.u, 440 * Theme.u); image-fit: contain; } }
-            if !has-logo : Text { text: details.title; color: Theme.text; font-size: 42 * Theme.u; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
+            if has-scene-logo : HorizontalLayout { alignment: center; Image { source: scene-logo; height: 130 * Theme.u; width: min(panel-x - 80 * Theme.u, 440 * Theme.u); image-fit: contain; } }
+            if !has-scene-logo : Text { text: scene-title; color: Theme.text; font-size: 42 * Theme.u; font-weight: 700; horizontal-alignment: center; wrap: word-wrap; }
             if streams-title != "" : Text { text: streams-title; color: Theme.text; font-size: 18 * Theme.u; font-weight: 600; horizontal-alignment: center; wrap: word-wrap; }
         }
         Rectangle {
@@ -1716,39 +1829,46 @@ export component App inherits Window {
         property <bool> shown: !pip && controls && !resting && !player-loading && player-error == "";
         Timer { interval: 1s; running: paused; triggered => { idle += 1; } }
         property <length> hp: 28 * Theme.u;
-        init => { self.focus(); }
+        property <int> stirs: root.stirs;
+        changed stirs => { idle = 0; root.controls = true; hide.restart(); }
+        changed resting => { root.at-rest = resting; }
+        property <string> note;
+        property <bool> noted;
+        property <int> skipped;
+        note-timer := Timer { interval: 1.4s; running: false; triggered => { noted = false; skipped = 0; self.running = false; } }
+        function say(text: string) { note = text; noted = true; note-timer.restart(); }
+        function louder(to: float) { skipped = 0; root.set-volume(to); say(round(to) == 0 ? "Muted" : "Volume " + round(to) + "%"); }
+        function jump(by: int) { skipped = (skipped > 0) == (by > 0) ? skipped + by : by; root.skip(by); say((skipped > 0 ? "+" : "") + skipped + "s"); }
+        init => { root.at-rest = false; self.focus(); }
         key-pressed(e) => {
-            hide.running = false; hide.running = true;
+            idle = 0;
+            hide.restart();
             root.controls = true;
             if e.text == " " { root.toggle-pause(); return accept; }
-            if e.text == Key.LeftArrow { root.skip(-10); return accept; }
-            if e.text == Key.RightArrow { root.skip(10); return accept; }
-            if e.text == Key.UpArrow { root.set-volume(min(200, volume + 5)); return accept; }
-            if e.text == Key.DownArrow { root.set-volume(max(0, volume - 5)); return accept; }
+            if e.text == Key.LeftArrow { jump(-10); return accept; }
+            if e.text == Key.RightArrow { jump(10); return accept; }
+            if e.text == Key.UpArrow { louder(min(200, volume + 5)); return accept; }
+            if e.text == Key.DownArrow { louder(max(0, volume - 5)); return accept; }
             if e.text == "p" || (pip && (e.text == "f" || e.text == Key.Escape)) { root.toggle-pip(); return accept; }
             if e.text == "f" { root.full = !root.full; return accept; }
             if e.text == Key.Escape { if panel != 0 { panel = 0; } else if full { full = false; } else { root.back(); } return accept; }
             reject
         }
         hide := Timer { interval: 3s; running: true; triggered => { if !paused && panel == 0 && player-error == "" { root.controls = false; } } }
-        stage := TouchArea {
-            mouse-cursor: controls && !resting ? default : none;
-            property <length> mx: self.mouse-x;
-            property <length> my: self.mouse-y;
-            changed mx => { idle = 0; root.controls = true; hide.running = false; hide.running = true; }
-            changed my => { idle = 0; root.controls = true; hide.running = false; hide.running = true; }
+        TouchArea {
             clicked => { idle = 0; root.toggle-pause(); }
             double-clicked => { full = !full; }
         }
+        if buffering && !player-loading && player-error == "" : Spinner { }
         if player-loading || player-error != "" : Rectangle {
             background: black;
-            if has-backdrop : Image { width: 100%; height: 100%; source: backdrop; image-fit: cover; }
+            if has-scene : Image { width: 100%; height: 100%; source: scene; image-fit: cover; }
             Rectangle { background: @linear-gradient(180deg, #0000004d 0%, #00000099 35%, #000000cc 70%, #000000e6 100%); }
             if player-error == "" : VerticalLayout {
                 alignment: center;
                 spacing: 34 * Theme.u;
-                if has-logo : HorizontalLayout { alignment: center; Image { source: logo; height: 150 * Theme.u; width: 460 * Theme.u; image-fit: contain; opacity: 0.8 + 0.2 * sin(mod(animation-tick() / 1ms, 2400) / 2400 * 360deg); } }
-                if !has-logo : Text { text: player-title; color: Theme.text; font-size: 40 * Theme.u; font-weight: 700; horizontal-alignment: center; }
+                if has-scene-logo : HorizontalLayout { alignment: center; Image { source: scene-logo; height: 150 * Theme.u; width: 460 * Theme.u; image-fit: contain; opacity: 0.8 + 0.2 * sin(mod(animation-tick() / 1ms, 2400) / 2400 * 360deg); } }
+                if !has-scene-logo : Text { text: player-title; color: Theme.text; font-size: 40 * Theme.u; font-weight: 700; horizontal-alignment: center; }
                 HorizontalLayout { alignment: center; Spinner { } }
             }
             if player-error != "" : VerticalLayout {
@@ -1771,8 +1891,8 @@ export component App inherits Window {
                 height: self.preferred-height;
                 spacing: 12 * Theme.u;
                 Text { text: "You're watching"; color: #b8b8b8; font-size: 16 * Theme.u; }
-                if has-logo : HorizontalLayout { alignment: start; Image { source: logo; height: 96 * Theme.u; width: self.height * self.source.width / max(1, self.source.height); image-fit: contain; } }
-                if !has-logo : Text { text: player-title; color: Theme.text; font-size: 40 * Theme.u; font-weight: 800; overflow: elide; }
+                if has-scene-logo : HorizontalLayout { alignment: start; Image { source: scene-logo; height: 96 * Theme.u; width: self.height * self.source.width / max(1, self.source.height); image-fit: contain; } }
+                if !has-scene-logo : Text { text: player-title; color: Theme.text; font-size: 40 * Theme.u; font-weight: 800; overflow: elide; }
                 if player-episode != "" : Text { text: player-episode; color: Theme.text; font-size: 22 * Theme.u; font-weight: 600; overflow: elide; }
                 if player-synopsis != "" : Rectangle {
                     height: min(about.preferred-height, 76 * Theme.u);
@@ -1794,6 +1914,7 @@ export component App inherits Window {
                 y: parent.height - 78 * Theme.u - self.preferred-height - 20 * Theme.u;
                 height: self.preferred-height;
                 spacing: 4 * Theme.u;
+                visible: panel == 0;
                 Text { text: player-title; color: Theme.text; font-size: 28 * Theme.u; font-weight: 700; overflow: elide; }
                 if player-episode != "" : Text { text: player-episode; color: #ffffffe6; font-size: 16 * Theme.u; overflow: elide; }
                 if paused && player-source != "" : Text { text: player-source; color: #ffffffb3; font-size: 13 * Theme.u; font-italic: true; overflow: elide; }
@@ -1815,17 +1936,17 @@ export component App inherits Window {
                 height: 48 * Theme.u;
                 spacing: 8 * Theme.u;
                 Control { icon: paused ? @image-url("img/play.svg") : @image-url("img/pause.svg"); clicked => { root.toggle-pause(); } }
-                Control { icon: @image-url("img/replay10.svg"); clicked => { root.skip(-10); } }
-                Control { icon: @image-url("img/forward10.svg"); clicked => { root.skip(10); } }
+                Control { icon: @image-url("img/replay10.svg"); clicked => { jump(-10); } }
+                Control { icon: @image-url("img/forward10.svg"); clicked => { jump(10); } }
                 if has-next : Control { icon: @image-url("img/skip-next.svg"); clicked => { root.next-episode(); } }
-                Control { icon: @image-url("img/subs.svg"); clicked => { panel = 1; } }
+                Control { icon: @image-url("img/subs.svg"); clicked => { root.open-subtitles(); panel = 1; } }
                 Control { icon: @image-url("img/audio.svg"); clicked => { panel = 2; } }
                 Control { icon: @image-url("img/source.svg"); clicked => { root.show-sources(); panel = 3; } }
                 if has-episodes : Control { icon: @image-url("img/episodes.svg"); clicked => { root.show-episodes(); panel = 5; } }
                 Control { icon: @image-url("img/settings.svg"); clicked => { panel = 4; } }
                 Rectangle { horizontal-stretch: 1; }
-                Control { icon: volume == 0 ? @image-url("img/volume-muted.svg") : @image-url("img/volume.svg"); clicked => { root.set-volume(volume == 0 ? 100 : 0); } }
-                Range { width: 150 * Theme.u; value: volume / 200; live: true; picked(v) => { root.set-volume(v * 200); } }
+                Control { icon: volume == 0 ? @image-url("img/volume-muted.svg") : @image-url("img/volume.svg"); clicked => { louder(volume == 0 ? 100 : 0); } }
+                Range { width: 150 * Theme.u; value: volume / 200; live: true; picked(v) => { louder(v * 200); } }
                 Text { text: clock; color: Theme.text; font-size: 16 * Theme.u; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; min-width: 150 * Theme.u; TouchArea { mouse-cursor: pointer; clicked => { root.flip-clock(); } } }
             }
         }
@@ -1875,6 +1996,19 @@ export component App inherits Window {
                 if asking : Mid { Btn { height: 34 * Theme.u; text: "Exit"; clicked => { root.back(); } } }
                 if !asking : Mid { Round { size: 30 * Theme.u; icon-size: 17 * Theme.u; background: transparent; icon: @image-url("img/close.svg"); clicked => { root.close-next(); } } }
             }
+        }
+        if !player-loading && player-error == "" : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (noted ? 20 : 8) * Theme.u;
+            width: max(108 * Theme.u, said.preferred-width + 32 * Theme.u);
+            height: 41 * Theme.u;
+            border-radius: 18 * Theme.u;
+            border-width: 1px;
+            border-color: #ffffff1f;
+            background: #161618e0;
+            opacity: noted ? 1 : 0;
+            animate opacity, y { duration: 260ms; easing: ease-out; }
+            said := Text { width: 100%; height: 100%; text: note; color: Theme.text; font-size: 14 * Theme.u; font-weight: 650; horizontal-alignment: center; vertical-alignment: center; }
         }
         if skip-part != "" && !next-card : SkipButton {
             x: parent.width - self.width - hp;
@@ -1977,7 +2111,50 @@ export component App inherits Window {
                 pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.drag-window(true); } }
             }
         }
-        if panel == 1 || panel == 2 || panel == 4 || panel == 6 : TouchArea {
+        if panel == 1 || panel == 2 : TouchArea {
+            property <length> edge: clamp(self.width * 0.04, 28 * Theme.u, 52 * Theme.u);
+            property <length> foot: max(124 * Theme.u, self.height * 0.11);
+            clicked => { panel = 0; }
+            Rectangle { background: #00000057; }
+            Rectangle { background: @linear-gradient(90deg, #000000e0 0%, #000000a8 36%, #00000000 82%); }
+            rails := HorizontalLayout {
+                x: edge;
+                y: edge;
+                width: min(self.preferred-width, parent.width - 2 * edge);
+                height: parent.height - edge - foot;
+                spacing: 14 * Theme.u;
+                if panel == 1 : TrackRail { head: "Subtitles"; title: "Languages"; width: 200 * Theme.u; for t in tongues : RailRow { track: t; counted: true; clicked => { root.pick-tongue(t.id); } } }
+                if panel == 1 : TrackRail {
+                    title: "Subtitles";
+                    width: 300 * Theme.u;
+                    if subs.length == 0 : Text { text: "None"; color: #ffffffa3; font-size: 14 * Theme.u; height: 90 * Theme.u; horizontal-alignment: center; vertical-alignment: center; }
+                    for t in subs : RailRow { track: t; clicked => { root.pick-sub(t.id); } }
+                }
+                if panel == 2 : TrackRail {
+                    head: "Audio tracks";
+                    width: 444 * Theme.u;
+                    if audio.length == 0 : Text { text: "No audio tracks available"; color: #ffffffa3; font-size: 14 * Theme.u; height: 90 * Theme.u; horizontal-alignment: center; vertical-alignment: center; }
+                    for t in audio : RailRow { track: t; clicked => { root.pick-audio(t.id); } }
+                }
+                if panel == 2 || sub-picked : TrackRail {
+                    title: panel == 1 ? "Style" : "Sound";
+                    width: 330 * Theme.u;
+                    VerticalLayout {
+                        spacing: 16 * Theme.u;
+                        Stepper { label: panel == 1 ? "Subtitle delay" : "Audio delay"; value: panel == 1 ? sub-delay : audio-delay; resets: true; moved(by) => { if panel == 1 { root.shift-subs(by * 0.1); } else { root.shift-audio(by * 0.1); } } }
+                        if panel == 1 && addon-picked : HorizontalLayout {
+                            alignment: start;
+                            spacing: 8 * Theme.u;
+                            Btn { height: 36 * Theme.u; text: syncing ? "Listening..." : "Sync to audio"; enabled: !syncing; clicked => { root.sync-to-audio(); } }
+                            Btn { height: 36 * Theme.u; text: "Pick a line"; clicked => { root.list-lines(); } }
+                        }
+                        if panel == 1 : Stepper { label: "Font size"; value: sub-size; moved(by) => { root.set-sub-size(clamp(sub-size + by * 2, 24, 80)); } }
+                        VerticalLayout { for t in tunes : VerticalLayout { if t.panel == panel : Choice { tune: t; picked(i) => { root.pick-tune(t.id, i); } } } }
+                    }
+                }
+            }
+        }
+        if panel == 4 || panel == 6 : TouchArea {
             clicked => { panel = 0; }
             Rectangle { background: #0000008a; }
             Rectangle {
@@ -1989,7 +2166,7 @@ export component App inherits Window {
                 background: #16171d;
                 clip: true;
                 TouchArea { }
-                Text { x: 24 * Theme.u; y: 22 * Theme.u; text: panel == 1 ? "Subtitles" : panel == 2 ? "Audio" : panel == 6 ? "Which line did you just hear?" : "Playback"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
+                Text { x: 24 * Theme.u; y: 22 * Theme.u; text: panel == 6 ? "Which line did you just hear?" : "Playback"; color: Theme.text; font-size: 20 * Theme.u; font-weight: 700; }
                 Round { x: parent.width - 54 * Theme.u; y: 16 * Theme.u; size: 36 * Theme.u; icon-size: 18 * Theme.u; background: #ffffff14; icon: @image-url("img/close.svg"); clicked => { panel = 0; } }
                 ScrollView {
                     y: 64 * Theme.u;
@@ -2005,20 +2182,8 @@ export component App inherits Window {
                         padding-left: 18 * Theme.u;
                         padding-right: 18 * Theme.u;
                         spacing: 6 * Theme.u;
-                        if panel == 1 && !sub-off : Shift { value: sub-delay; moved(by) => { root.shift-subs(by); } }
-                        if panel == 2 : Shift { value: audio-delay; moved(by) => { root.shift-audio(by); } }
-                        if panel == 1 && addon-picked : HorizontalLayout {
-                            alignment: start;
-                            spacing: 8 * Theme.u;
-                            Btn { text: syncing ? "Listening..." : "Sync to audio"; enabled: !syncing; clicked => { root.sync-to-audio(); } }
-                            Btn { text: "Pick a line"; clicked => { root.list-lines(); } }
-                        }
-                        if panel == 1 : Track { text: "Off"; active: sub-off; clicked => { root.pick-sub(0); } }
                         if panel == 6 : VerticalLayout { spacing: 6 * Theme.u; for t in lines : Track { text: t.label; active: t.selected; clicked => { root.pick-line(t.id); } } }
-                        if panel == 1 || panel == 2 : VerticalLayout { spacing: 6 * Theme.u; for t in panel == 1 ? subs : audio : Track { text: t.label; active: t.selected; clicked => { if panel == 1 { root.pick-sub(t.id); } else { root.pick-audio(t.id); } } } }
-                        if panel == 1 && addon-subs.length > 0 : Text { text: "From addons"; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; height: 34 * Theme.u; vertical-alignment: center; }
-                        if panel == 1 : VerticalLayout { spacing: 6 * Theme.u; for t in addon-subs : Track { text: t.label; active: t.selected; clicked => { root.pick-addon-sub(t.id); } } }
-                        if panel != 1 || !sub-off : VerticalLayout { for t in tunes : VerticalLayout { if t.panel == panel : Choice { tune: t; picked(i) => { root.pick-tune(t.id, i); } } } }
+                        VerticalLayout { for t in tunes : VerticalLayout { if t.panel == panel : Choice { tune: t; picked(i) => { root.pick-tune(t.id, i); } } } }
                         if panel == 4 && chapters.length > 0 : Text { text: "Chapters"; color: Theme.dim; font-size: 13 * Theme.u; font-weight: 600; }
                         if panel == 4 : VerticalLayout { spacing: 6 * Theme.u; for c in chapters : Track { text: c.label; active: c.selected; clicked => { root.pick-chapter(c.id); } } }
                     }

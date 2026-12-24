@@ -12,8 +12,8 @@ export struct CollectionForm { title: string, pinned: bool, all-tab: bool, view:
 export struct Pick { label: string, on: bool }
 export struct PickRow { title: string, picks: [Pick] }
 export struct DebridRow { name: string, detail: string, page: string, connected: bool, used: bool }
-export struct TuneRow { id: int, panel: int, title: string, options: [string], picked: int }
-export struct TrackRow { id: int, label: string, selected: bool }
+export struct TuneRow { id: int, panel: int, title: string, options: [string], colors: [color], picked: int }
+export struct TrackRow { id: int, label: string, note: string, chip: string, selected: bool }
 export struct HomeLine { title: string, detail: string, on: bool, banner: bool, list: bool, up: bool, down: bool }
 export struct DayCell { day: int, label: string, inside: bool, today: bool, picked: bool, first: string, second: string, more: string }
 export struct AirRow { id: string, kind: string, header: string, title: string, episode: string, note: string, watched: bool, image: image, ready: bool }
@@ -22,7 +22,7 @@ export struct ProviderForm { index: int, name: string, host: string, port: strin
 export struct Details { id: string, kind: string, title: string, facts: string, rating: string, description: string, genres: string, saved: bool, action: string, loading: bool }
 export struct CastRow { name: string, role: string, initials: string, image: image, ready: bool }
 export struct TrailerRow { title: string, note: string, image: image, ready: bool }
-export struct FactRow { label: string, text: string }
+export struct FactRow { label: string, text: string, links: [string] }
 export struct PersonView { name: string, initials: string, facts: string, text: string, image: image, ready: bool, loading: bool }
 export struct Hero { id: string, kind: string, title: string, facts: string, rating: string, description: string }
 export struct MenuItem { icon: string, label: string, danger: bool }
@@ -77,6 +77,7 @@ export global Theme {
     in-out property <length> h: 760px;
     out property <length> u: clamp(min(w / 1280px, h / 820px), 1, 1.18) * 1px;
     in-out property <float> poster: 176;
+    in-out property <float> tall: 1.48;
     in-out property <float> round: 12;
     out property <string> system: "Segoe UI";
     in-out property <color> bg: #0d0d0d;
@@ -358,7 +359,7 @@ export component PosterCard inherits Rectangle {
     in property <Poster> data;
     in property <bool> large;
     callback clicked;
-    property <length> art: self.width * 1.48;
+    property <length> art: self.width * Theme.tall;
     property <float> grow: a.has-hover ? 1.045 : 1;
     property <bool> rested;
     animate grow { duration: 150ms; easing: ease-out; }
@@ -498,9 +499,9 @@ export component FeedLine inherits Rectangle {
     callback more;
     property <length> step: (feed.wide ? 366 : Theme.poster + 10) * Theme.u;
     property <length> top: feed.wide ? 52 * Theme.u : 48 * Theme.u;
-    property <length> art: (feed.wide ? 196 : feed.tall > 0 ? feed.tall : Theme.poster * 1.48) * Theme.u;
+    property <length> art: (feed.wide ? 196 : feed.tall > 0 ? feed.tall : Theme.poster * Theme.tall) * Theme.u;
     property <length> least: min(0px, flick.width - flick.content-width);
-    height: (feed.wide ? 266 : feed.tall > 0 ? feed.tall + 100 : Theme.poster * 1.48 + 113.5) * Theme.u;
+    height: (feed.wide ? 266 : feed.tall > 0 ? feed.tall + 100 : Theme.poster * Theme.tall + 113.5) * Theme.u;
     HorizontalLayout {
         x: pad;
         y: 0;
@@ -651,7 +652,7 @@ export component Grid inherits ScrollView {
     property <length> room: self.visible-width - 2 * pad;
     property <int> columns: max(1, floor((room + gap) / (Theme.poster * Theme.u + gap)));
     property <length> cell: (room - (columns - 1) * gap) / columns;
-    property <length> step: cell * 1.48 + 84 * Theme.u;
+    property <length> step: cell * Theme.tall + 84 * Theme.u;
     property <length> body: head + ceil(items.length / columns) * step;
     content-width: self.visible-width;
     content-height: max(self.visible-height, body + (more ? 80 * Theme.u : 20 * Theme.u));
@@ -835,7 +836,7 @@ export component HoverCard inherits Rectangle {
                 Menu.x = Hover.x;
                 Menu.y = Hover.y;
                 Menu.w = Hover.w;
-                Menu.h = Hover.w * 1.48;
+                Menu.h = Hover.w * Theme.tall;
                 Menu.image = Hover.data.image;
                 Menu.ready = Hover.data.ready;
                 Menu.poster(Hover.data);

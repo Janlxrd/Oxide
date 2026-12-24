@@ -1,9 +1,12 @@
-use crate::core::{Core, FOLDER, Slot, Which, feed_line, post, poster, read_cache, write_cache};
+use crate::core::{Core, FOLDER, Slot, Which, feed_line, now_ms, post, poster, read_cache, write_cache};
 use crate::{FeedRow, Page, Poster};
 use futures_util::StreamExt;
+use nuvio::about::Maker;
 use nuvio::addon::{Catalog, Client, Manifest, Meta};
+use nuvio::calendar::date;
 use nuvio::collections::{Folder, Shape, Source, Tmdb, find_catalog, imdb_id, merge, tmdb};
 use nuvio::store::set_secret;
+use serde_json::json;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,6 +23,14 @@ enum From {
     Addon(Manifest, Catalog, Option<String>),
     Tmdb(Tmdb),
     Nothing(String),
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub enum Place {
+    #[default]
+    Nowhere,
+    Collection(String),
+    Maker(Maker),
 }
 
 struct Tab {
@@ -39,6 +50,7 @@ pub struct Opened {
     all: bool,
     rows: bool,
     current: usize,
+    pub place: Place,
     pub key: Option<String>,
 }
 
@@ -162,21 +174,52 @@ impl Core {
                         None => (catalog.clone(), From::Nothing("The addon for this list isn't installed or is turned off.".into())),
                     },
                 };
-                Tab { label, from, metas: vec![], next: Some(0), busy: false, error: String::new() }
+                (label, from)
             })
             .collect();
+        self.show_lists(Place::Collection(id.into()), &f.title, tabs, rows, all, covers(&[f.clone()]).remove(0));
+    }
+
+    pub fn show_maker(&mut self, m: Maker) {
+        let (y, mo, d) = date(now_ms() / 86_400_000);
+        let today = format!("{y}-{mo:02}-{d:02}");
+        let list = |label: &str, series: bool, sort: &str| {
+            let filters = match sort {
+                "vote_average.desc" => json!({ "voteCountGte": "200" }),
+                "popularity.desc" => json!({}),
+                _ => json!({ "releaseDateLte": today }),
+            };
+            let what = if m.network { "NETWORK" } else { "COMPANY" };
+            (label.to_string(), From::Tmdb(Tmdb { what: what.into(), id: Some(m.id), series, sort: sort.into(), filters, ..Default::default() }))
+        };
+        let shows = vec![list("Popular shows", true, "popularity.desc"), list("Top rated shows", true, "vote_average.desc"), list("New shows", true, "first_air_date.desc")];
+        let movies = vec![list("Popular movies", false, "popularity.desc"), list("Top rated movies", false, "vote_average.desc"), list("New movies", false, "primary_release_date.desc")];
+        let tabs = if m.network { shows } else { [movies, shows].concat() };
+        self.show_lists(Place::Maker(m.clone()), &m.name, tabs, true, false, vec![]);
+    }
+
+    pub fn show_place(&mut self, place: Place) {
+        match place {
+            Place::Collection(id) => self.open_collection(&id),
+            Place::Maker(m) => self.show_maker(m),
+            Place::Nowhere => {}
+        }
+    }
+
+    fn show_lists(&mut self, place: Place, title: &str, tabs: Vec<(String, From)>, rows: bool, all: bool, cover: Vec<String>) {
+        let tabs = tabs.into_iter().map(|(label, from)| Tab { label, from, metas: vec![], next: Some(0), busy: false, error: String::new() }).collect();
+        self.go(Page::Folder);
         let id = self.next_gen();
-        self.folder = Opened { id, tabs, all, rows, current: 0, grid: 0, key: self.folder.key.take() };
-        self.ui.set_folder_title(f.title.as_str().into());
+        self.folder = Opened { id, tabs, all, rows, current: 0, grid: 0, place, key: self.folder.key.take() };
+        self.ui.set_folder_title(title.into());
         self.ui.set_folder_rows(rows);
         self.ui.set_folder_covered(false);
-        self.first_image(covers(&[f]).remove(0), (640, 360), Slot::Cover(id));
+        self.first_image(cover, (640, 360), Slot::Cover(id));
         let labels: Vec<SharedString> = all.then(|| "All".into()).into_iter().chain(self.folder.tabs.iter().map(|t| t.label.as_str().into())).collect();
         self.ui.set_folder_tabs(ModelRc::new(VecModel::from(if labels.len() > 1 && !rows { labels } else { vec![] })));
         self.shelf.lines = (0..self.folder.tabs.len()).map(|i| feed_line(i.to_string())).collect();
         let shelf = self.shelf.lines.iter().zip(&self.folder.tabs).map(|(l, t)| FeedRow { title: t.label.as_str().into(), more: true, loading: true, items: ModelRc::from(l.items.clone()), ..Default::default() });
         self.shelf.rows.set_vec(shelf.collect::<Vec<_>>());
-        self.go(Page::Folder);
         self.pick_tab(0);
         for i in 0..self.folder.tabs.len() {
             self.load_tab(i);
@@ -301,7 +344,7 @@ impl Core {
             .collect();
         self.grid.set_vec(items);
         for i in missing {
-            self.image(metas[i].poster.as_ref(), crate::core::POSTER, Slot::Grid(grid, i));
+            self.cover(&metas[i], Slot::Grid(grid, i));
         }
         self.grid_metas = metas;
     }

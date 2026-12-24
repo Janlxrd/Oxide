@@ -14,6 +14,8 @@ pub enum Source {
 pub struct Subtitle {
     pub url: String,
     pub lang: String,
+    #[serde(default)]
+    pub addon: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +36,7 @@ impl Subtitle {
         Some(Self {
             url: text(v, "url")?,
             lang: text(v, "lang").or_else(|| text(v, "language")).unwrap_or_else(|| "und".into()),
+            addon: String::new(),
         })
     }
 }

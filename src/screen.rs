@@ -1,17 +1,41 @@
 use crate::core::{Core, post, with};
-use crate::Page;
+use crate::{App, Page};
 use nuvio::outside;
-use slint::winit_030::{WinitWindowAccessor, winit};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::WindowEvent;
 use winit::window::{ResizeDirection, WindowLevel};
 
 pub struct Before {
     at: Option<PhysicalPosition<i32>>,
     size: PhysicalSize<u32>,
     maximized: bool,
+}
+
+pub fn watch_pointer(ui: &App) {
+    let weak = ui.as_weak();
+    ui.on_show_pointer(move |on| {
+        if let Some(ui) = weak.upgrade() {
+            ui.window().with_winit_window(|w| w.set_cursor_visible(on));
+        }
+    });
+    let weak = ui.as_weak();
+    let last = Cell::new(PhysicalPosition::new(-1.0, -1.0));
+    ui.window().on_winit_window_event(move |_, event| {
+        let stirred = match event {
+            WindowEvent::CursorMoved { position, .. } => last.replace(*position) != *position,
+            WindowEvent::Focused(on) => *on,
+            _ => false,
+        };
+        if let Some(ui) = weak.upgrade().filter(|ui| stirred && ui.get_page() == Page::Player) {
+            ui.set_stirs(ui.get_stirs().wrapping_add(1));
+        }
+        EventResult::Propagate
+    });
 }
 
 impl Core {

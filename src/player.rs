@@ -103,7 +103,9 @@ pub enum Command {
 pub struct Track {
     pub id: i64,
     pub kind: String,
-    pub label: String,
+    pub lang: String,
+    pub title: String,
+    pub detail: String,
     pub selected: bool,
     pub external: bool,
 }
@@ -132,11 +134,15 @@ pub fn parse_tracks(json: &str) -> Vec<Track> {
         .filter_map(|t| {
             let kind = crate::json::text(t, "type")?;
             let id = crate::json::int(t, "id")?;
-            let mut parts: Vec<String> = ["lang", "title", "codec"].iter().filter_map(|k| crate::json::text(t, k)).collect();
+            let mut parts: Vec<String> = crate::json::text(t, "codec").filter(|_| kind == "audio").into_iter().collect();
             if let Some(n) = crate::json::int(t, "demux-channel-count").filter(|_| kind == "audio") {
                 parts.push(format!("{n} ch"));
             }
-            Some(Track { id, kind, label: if parts.is_empty() { format!("Track {id}") } else { parts.join(" · ") }, selected: crate::json::flag(t, "selected"), external: crate::json::flag(t, "external") })
+            if crate::json::flag(t, "forced") {
+                parts.push("Forced".into());
+            }
+            let field = |k| crate::json::text(t, k).unwrap_or_default();
+            Some(Track { id, kind, lang: field("lang"), title: field("title"), detail: parts.join(" · "), selected: crate::json::flag(t, "selected"), external: crate::json::flag(t, "external") })
         })
         .collect()
 }
@@ -651,8 +657,8 @@ mod tests {
     #[test]
     fn labels_tracks() {
         let t = parse_tracks(r#"[{"id":1,"type":"audio","lang":"en","codec":"aac","demux-channel-count":6,"selected":true},{"id":2,"type":"sub"},{"type":"x"}]"#);
-        assert_eq!((t[0].label.as_str(), t[0].selected), ("en · aac · 6 ch", true));
-        assert_eq!(t[1].label, "Track 2");
+        assert_eq!((t[0].lang.as_str(), t[0].detail.as_str(), t[0].selected), ("en", "aac · 6 ch", true));
+        assert_eq!((t[1].lang.as_str(), t[1].title.as_str()), ("", ""));
         assert_eq!(t.len(), 2);
     }
 }
