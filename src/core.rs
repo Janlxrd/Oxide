@@ -28,9 +28,9 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::sync::atomic::AtomicU64;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const FOLDER: &str = "nuvio:folder";
 const COVER: (u32, u32) = (480, 480);
@@ -318,6 +318,13 @@ pub fn picture(p: Pixels) -> Image {
 
 pub fn read_cache<T: DeserializeOwned>(dir: &Path, key: &str) -> Option<T> {
     serde_json::from_slice(&std::fs::read(dir.join("cache").join(cache_name(key))).ok()?).ok()
+}
+
+pub fn quick_cache<T: DeserializeOwned + Send + 'static>(dir: &Path, key: &str) -> Option<T> {
+    let (dir, key) = (dir.to_path_buf(), key.to_string());
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || tx.send(read_cache(&dir, &key)));
+    rx.recv_timeout(Duration::from_millis(50)).ok().flatten()
 }
 
 pub fn write_cache<T: Serialize>(dir: &Path, key: &str, value: &T) {
@@ -1312,13 +1319,13 @@ impl Core {
         self.ui.set_has_backdrop(false);
         self.ui.set_has_logo(false);
         self.ui.set_season(0);
-        let cached: Option<Meta> = read_cache(&self.dir, &format!("meta:{kind}:{id}"));
+        let cached: Option<Meta> = quick_cache(&self.dir, &format!("meta:{kind}:{id}"));
         let ready = cached.is_some();
         self.detail = Some(cached.unwrap_or_else(|| {
             let known = self.home.lines.iter().chain(&self.results.lines).chain(&self.about_rows.lines).chain(&self.person_rows.lines).flat_map(|l| &l.metas).chain(&self.grid_metas).chain(&self.state.library).find(|m| m.id == id);
             known.cloned().unwrap_or_else(|| Meta { id: id.into(), kind: kind.into(), name: title.into(), ..Default::default() })
         }));
-        self.season_posters = read_cache(&self.dir, &format!("seasons:{id}")).unwrap_or_default();
+        self.season_posters = quick_cache(&self.dir, &format!("seasons:{id}")).unwrap_or_default();
         self.ui.set_page(Page::Details);
         self.ui.set_details_top(generation as i32);
         self.load_about();

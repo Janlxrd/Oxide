@@ -1,4 +1,4 @@
-use crate::core::{Core, Slot, Which, feed_line, post, pretty_date, read_cache, write_cache};
+use crate::core::{Core, Slot, Which, feed_line, post, pretty_date, quick_cache, write_cache};
 use crate::folder::{Lists, Place, tmdb_server};
 use crate::{CastRow, FactRow, FeedRow, Page, PersonView, RatingRow, TrailerRow};
 use nuvio::about::{self, About, Trailer};
@@ -46,7 +46,7 @@ impl Core {
         let generation = self.detail_gen;
         let (kind, id) = (meta.kind.clone(), meta.id.clone());
         let name = format!("about:{kind}:{id}");
-        self.about = read_cache(&self.dir, &name).unwrap_or_default();
+        self.about = quick_cache(&self.dir, &name).unwrap_or_default();
         self.about_rows.lines.clear();
         self.about_rows.rows.set_vec(vec![]);
         self.show_about();
@@ -87,7 +87,7 @@ impl Core {
             return;
         }
         let name = format!("ratings:{id}");
-        self.show_ratings(&read_cache::<Vec<Rating>>(&self.dir, &name).unwrap_or_default());
+        self.show_ratings(&quick_cache::<Vec<Rating>>(&self.dir, &name).unwrap_or_default());
         let (http, dir) = (self.http.clone(), self.dir.clone());
         self.rt.spawn(async move {
             let found = match ratings::find(&http, &ratings_server(), &key, &kind, &id).await {
