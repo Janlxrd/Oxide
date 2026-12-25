@@ -84,7 +84,7 @@ pub struct Media {
 #[derive(Debug)]
 pub enum Command {
     Load(Media),
-    Stop,
+    Stop(u64),
     Pause(bool),
     Seek(f64),
     Volume(f64),
@@ -112,6 +112,7 @@ pub struct Track {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    pub run: u64,
     pub loaded: bool,
     pub paused: bool,
     pub buffering: bool,
@@ -312,7 +313,7 @@ impl Mpv {
 
     fn work(&self, rx: Receiver<Command>, report: impl Fn(Snapshot)) {
         let mut last = Snapshot::default();
-        let (mut loaded, mut error) = (false, None);
+        let (mut run, mut loaded, mut error) = (0, false, None);
         loop {
             while let Ok(cmd) = rx.try_recv() {
                 let result = match cmd {
@@ -321,8 +322,10 @@ impl Mpv {
                         error = None;
                         self.load(&m)
                     }
-                    Command::Stop => {
+                    Command::Stop(next) => {
+                        run = next;
                         loaded = false;
+                        error = None;
                         self.run(&["stop"], true)
                     }
                     Command::Pause(p) => {
@@ -392,6 +395,7 @@ impl Mpv {
             }
             let yes = |name| self.get(name).as_deref() == Some("yes");
             let now = Snapshot {
+                run,
                 loaded,
                 paused: yes("pause"),
                 buffering: !loaded || yes("paused-for-cache") || yes("seeking"),

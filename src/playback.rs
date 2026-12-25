@@ -35,7 +35,6 @@ fn keep_awake(on: bool) {
 
 pub struct Session {
     remote: Remote,
-    serial: u64,
     pub stream: Option<Stream>,
     pending: Option<Media>,
     snapshot: Snapshot,
@@ -226,12 +225,11 @@ fn language(code: &str) -> (String, String) {
 impl Core {
     fn session(&mut self) -> Result<&mut Session> {
         if self.player.is_none() {
-            let serial = self.start_id.load(Ordering::SeqCst);
             let dll = library("libmpv-2.dll").ok_or_else(|| anyhow!("libmpv-2.dll is missing"))?;
             let mpv = Mpv::open(&dll)?;
-            let remote = mpv.spawn(move |s| post(move |c| c.player_update(serial, s)));
+            let remote = mpv.spawn(|s| post(move |c| c.player_update(s)));
             MPV.set(Some(mpv));
-            self.player = Some(Session { remote, serial, stream: None, pending: None, snapshot: Snapshot::default(), lines: vec![], heard: 0.0, subtitles: vec![], picked_subtitle: None, tongue: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, skipped: vec![], card: 0, ready: None, card_closed: false, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
+            self.player = Some(Session { remote, stream: None, pending: None, snapshot: Snapshot::default(), lines: vec![], heard: 0.0, subtitles: vec![], picked_subtitle: None, tongue: None, media: Media::default(), delay: 0.0, speed: 1.0, audio_delay: 0.0, chapter: None, parts: vec![], skip: None, skipped: vec![], card: 0, ready: None, card_closed: false, listening: Arc::default(), id: 0, saved_at: 0, ended: false });
         }
         Ok(self.player.as_mut().unwrap())
     }
@@ -262,7 +260,7 @@ impl Core {
         self.record_progress();
         match self.session() {
             Ok(s) => {
-                s.remote.send(Command::Stop);
+                s.remote.send(Command::Stop(id));
                 s.id = id;
                 s.stream = Some(stream.clone());
                 s.pending = None;
@@ -425,8 +423,8 @@ impl Core {
         }
     }
 
-    fn player_update(&mut self, serial: u64, now: Snapshot) {
-        if self.ui.get_page() != Page::Player || self.player.as_ref().is_none_or(|s| s.serial != serial) {
+    fn player_update(&mut self, now: Snapshot) {
+        if self.ui.get_page() != Page::Player || self.player.as_ref().is_none_or(|s| s.id != now.run) {
             return;
         }
         let Some(s) = self.player.as_mut() else { return };
@@ -717,7 +715,7 @@ impl Core {
             s.card = 0;
             s.card_closed = true;
             s.snapshot = Snapshot::default();
-            s.remote.send(Command::Stop);
+            s.remote.send(Command::Stop(id));
         }
         self.ui.set_next_card(false);
         self.ui.set_panel(0);
